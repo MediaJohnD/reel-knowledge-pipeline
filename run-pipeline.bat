@@ -5,6 +5,10 @@ REM Runs the pipeline once, logs output to a timestamped file
 setlocal enabledelayedexpansion
 cd /d "%~dp0"
 
+REM 2026-11-28 game mode: wait while a game runs (this task is elevated, so game_mode.py cannot disable it)
+:gamewait
+if exist "%USERPROFILE%\.claude\cache\game-mode-active.json" (timeout /t 60 /nobreak >nul & goto gamewait)
+
 REM Create logs directory if it doesn't exist
 if not exist "data\logs" mkdir "data\logs"
 
