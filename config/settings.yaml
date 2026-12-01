@@ -86,7 +86,7 @@ llm:
   text_waterfall:
     - provider: groq
       model: openai/gpt-oss-120b
-    # gpt-oss-20b carries its own free quota (1000 RPD / 8000 TPM, same as 120b)
+    # gpt-oss-20b carries its own free quota (100 RPD / 10 RPM per model from 2026-12-14; was 1000 RPD)
     # on the same key. Replaced llama-3.3-70b-versatile on 2026-09-11: Groq no
     # longer serves ANY Llama chat model on this key (live /models listing), so
     # that rung had been 404ing on every fallthrough.
@@ -173,7 +173,7 @@ llm:
   min_interval_seconds:
     anthropic: 1.0
     ollama: 0.0
-    groq: 2.0
+    groq: 6.0 # 10 RPM per model from 2026-12-14 (Groq free tier cut, noted 2026-12-01)
     gemini: 6.0 # 10 RPM free tier
     openrouter: 2.0
     mistral: 30.0 # 2 RPM free tier - the binding limit for the vision fallback
