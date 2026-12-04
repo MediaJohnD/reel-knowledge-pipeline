@@ -101,15 +101,15 @@ def describe_exc(exc: BaseException) -> str:
     return str(exc) or repr(exc)
 
 
-def _gpu_busy(exc: BaseException | None) -> bool:
-    """True when a stage failed only because the local GPU was claimed. The
-    stage modules wrap LlmCallError in their own types, so follow the cause chain.
+def _cause[E: BaseException](exc: BaseException | None, kind: type[E]) -> E | None:
+    """The first `kind` in the exception's cause chain. The stage modules wrap
+    LlmCallError in their own types, so the raised exception alone says nothing.
     """
     while exc is not None:
-        if isinstance(exc, GpuLeaseHeldError):
-            return True
+        if isinstance(exc, kind):
+            return exc
         exc = exc.__cause__
-    return False
+    return None
 
 
 def _is_terminal_failure(exc: BaseException) -> bool:
@@ -129,6 +129,9 @@ def _is_terminal_failure(exc: BaseException) -> bool:
     yt-dlp's HTTP 403, which looks deterministic and is not (an item that gave
     up "permanently" at 19:06 on 2026-08-21 succeeded at 19:49 untouched).
     """
+    # Deliberately not _cause(): the waterfall raises only its last rung's error,
+    # and a missing local tag (404) would park every queued item after one try.
+    # Wrapped LLM errors keep the normal bounded retries.
     if isinstance(exc, LlmCallError):
         return exc.is_terminal
     if isinstance(exc, (PostUnavailableError, LegalPageError)):
@@ -481,13 +484,13 @@ class WorkerPipeline:
             new_error = describe_exc(exc)
             previous_error = record.error
             schedule = self.settings.retry.backoff_schedule_minutes
-            if _gpu_busy(exc):
+            if _cause(exc, GpuLeaseHeldError):
                 # A bench, training or game mode has the GPU. Same as an outage
                 # for the retry budget, but the pass goes on: items that a cloud
                 # rung can serve are unaffected.
                 record.status = ItemStatus.FAILED
                 record.next_retry_at = datetime.now(UTC) + timedelta(minutes=schedule[0])
-            elif isinstance(exc, LlmCallError) and exc.is_account_level:
+            elif (llm_error := _cause(exc, LlmCallError)) and llm_error.is_account_level:
                 # The provider account is dead (no credit, bad key), which is
                 # equally true of every queued item and says nothing about this
                 # URL. Charging it an attempt walks healthy items to
@@ -532,7 +535,7 @@ class WorkerPipeline:
                     f"{new_error}"
                 )
                 self.queue_manager.append_needs_attention(record.url, reason)
-            elif new_error != previous_error and not _gpu_busy(exc):
+            elif new_error != previous_error and not _cause(exc, GpuLeaseHeldError):
                 reason = f"processing failed: {new_error}"
                 self.queue_manager.append_needs_attention(record.url, reason)
             log_context(
