@@ -78,6 +78,33 @@ def test_condense_does_not_call_ollama_while_held(review, monkeypatch):
     assert not calls
 
 
+def test_lease_taken_inside_a_model_call_defers_too(review, tmp_path, monkeypatch, capsys):
+    import reel_pipeline.config
+    from reel_pipeline.llm_client import GpuLeaseHeldError
+
+    item = {"status": "done", "note_path": str(tmp_path / "note.md")}
+    (tmp_path / "state.json").write_text(json.dumps({"items": {"a": item}}), encoding="utf-8")
+    settings = SimpleNamespace(inbox_dir=tmp_path)
+    monkeypatch.setattr(reel_pipeline.config, "load_settings", lambda: settings)
+    monkeypatch.setattr(review, "MANIFEST", tmp_path / "review" / "reviewed.json")
+    monkeypatch.setattr(review, "rereview_delivered", lambda *a: None)
+    monkeypatch.setattr(review, "select", lambda *a: [("a", item)])
+
+    def review_one(*a):
+        raise GpuLeaseHeldError("bench-session")  # what call_llm() raises
+
+    monkeypatch.setattr(review, "review_one", review_one)
+
+    review.run(["--apply"])
+
+    assert not review.MANIFEST.exists()
+    assert (
+        capsys.readouterr()
+        .out.splitlines()[-1]
+        .startswith("deferred: GPU lease held by bench-session")
+    )
+
+
 @pytest.mark.parametrize("taken_mid_item", [False, True])
 def test_held_lease_defers_without_burning_an_attempt(
     review, tmp_path, monkeypatch, capsys, taken_mid_item
@@ -108,3 +135,27 @@ def test_held_lease_defers_without_burning_an_attempt(
     assert len(started) == int(taken_mid_item)
     assert not review.MANIFEST.exists()
     assert capsys.readouterr().out.splitlines()[-1].startswith("deferred: GPU lease held by")
+
+
+def test_lease_taken_outside_the_review_loop_defers(review, tmp_path, monkeypatch, capsys):
+    """rereview_delivered and --rereview call the model with no per-item handler."""
+    import reel_pipeline.config
+    from reel_pipeline.llm_client import GpuLeaseHeldError
+
+    (tmp_path / "state.json").write_text(json.dumps({"items": {}}), encoding="utf-8")
+    monkeypatch.setattr(
+        reel_pipeline.config, "load_settings", lambda: SimpleNamespace(inbox_dir=tmp_path)
+    )
+
+    def rereview_delivered(*a):
+        raise GpuLeaseHeldError("bench-session")
+
+    monkeypatch.setattr(review, "rereview_delivered", rereview_delivered)
+
+    review.run(["--apply"])
+
+    assert (
+        capsys.readouterr()
+        .out.splitlines()[-1]
+        .startswith("deferred: GPU lease held by bench-session")
+    )

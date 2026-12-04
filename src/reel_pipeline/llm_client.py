@@ -42,11 +42,13 @@ docstring below for the per-provider mechanism.
 from __future__ import annotations
 
 import base64
+import json
 import mimetypes
 import time
 from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -290,6 +292,43 @@ class LlmCallError(RuntimeError):
         return 400 <= self.status_code < 500 and self.status_code not in _TRANSIENT_CLIENT_STATUSES
 
 
+# claim.py registry on this machine. Read-only here; game mode, benches and
+# training hold the desktop GPU through its "local-gpu.lease" entry.
+GPU_CLAIMS = Path.home() / ".claude" / "cache" / "claims.json"
+_LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1", "0.0.0.0", "host.docker.internal"}
+
+
+class GpuLeaseHeldError(LlmCallError):
+    """Another holder has the desktop GPU, so the local model was not called.
+
+    Says nothing about the item: callers retry later without charging an attempt.
+    """
+
+    def __init__(self, holder: str) -> None:
+        super().__init__(f"GPU lease held by {holder}; local Ollama was not called")
+        self.holder = holder
+
+
+def gpu_lease_key() -> str:
+    """The desktop GPU's key; the laptop and tower leases have their own."""
+    return str((GPU_CLAIMS.parent / "local-gpu.lease").resolve()).lower()
+
+
+def _require_free_gpu(settings: Settings) -> None:
+    """Raise when the Ollama about to be called shares a GPU someone has claimed.
+    A missing or unreadable registry is free.
+    """
+    if urlsplit(settings.llm.ollama_host).hostname not in _LOCAL_HOSTS:
+        return
+    try:
+        held = json.loads(GPU_CLAIMS.read_text(encoding="utf-8")).get(gpu_lease_key())
+        holder = held["who"] if held and held["until"] > time.time() else None
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return
+    if holder:
+        raise GpuLeaseHeldError(holder)
+
+
 def _gemini_empty_text_error(payload: dict) -> LlmCallError:
     """Gemini 2.5 models spend part of max_tokens on internal 'thinking' before
     the visible answer - a tight max_tokens (found live 2026-08-12, testing the
@@ -380,6 +419,7 @@ def _call_ollama(
     max_tokens: int,
     client: httpx.Client | None = None,
 ) -> str:
+    _require_free_gpu(settings)
     owned_client = client or httpx.Client(timeout=600.0)
     owns_client = client is None
     # gpt-oss takes a reasoning level, not a bool: "medium" is the measured best
@@ -1135,6 +1175,7 @@ def _call_ollama_vision(
     static_prefix: str = "",
     client: httpx.Client | None = None,
 ) -> str:
+    _require_free_gpu(settings)
     combined_prompt = f"{static_prefix}\n\n{prompt}" if static_prefix else prompt
     owned_client = client or httpx.Client(timeout=600.0)
     owns_client = client is None

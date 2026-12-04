@@ -378,8 +378,14 @@ it with `python -I ~/.claude/scripts/claim.py list`). While someone else holds i
 (a bench, training, game mode) the review waits up to 10 minutes per run, then
 prints `deferred: GPU lease held by ...` and exits 0. Unreviewed reels are not
 counted as failed attempts and are picked up by the next run (the next ingested
-link or the nightly "Reel Review" task). The worker's own Ollama fallback rungs
-do not check the lease.
+link or the nightly "Reel Review" task).
+
+The pipeline's own local Ollama calls (`llm_client.py`, text and vision) read the
+same lease when `llm.ollama_host` is on this machine. While it is held they are
+not made: cloud rungs ahead of them still run, and an item that then has nothing
+left is marked failed without using up an attempt and is retried on a later run.
+A skill that needed the local model in that window is recorded in `skill_error`
+and not generated until the item is re-run.
 
 ## Facebook and LinkedIn setup (cookies, optional)
 
