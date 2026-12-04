@@ -28,7 +28,9 @@ transcription:
   local_model_size: small
   # Qwen added 2026-12-04: without it small wrote "Quinn 4" for Qwen 4 on reel
   # ca19436ce3cae903; with it both mentions came out right (CPU re-transcription).
-  hotwords: "Claude, Claude Code, Anthropic, Codex, Cursor, Gemini, Obsidian, GitHub, MCP, CLAUDE.md, Qwen"
+  # Kimi and DeepSeek added 2026-12-04: earlier transcripts wrote "Kimmy K3" (reels
+  # b98f0d4f315d81d1, 5f08011bfcff4ca9) and "DeepSeq" (5f08011bfcff4ca9, 7364e1b8651b0451).
+  hotwords: "Claude, Claude Code, Anthropic, Codex, Cursor, Gemini, Obsidian, GitHub, MCP, CLAUDE.md, Qwen, Kimi, DeepSeek"
   openai_model: whisper-1
 
 # LLM used for enrichment and skill generation. "groq" is free and far faster than
