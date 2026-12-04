@@ -571,3 +571,55 @@ def test_fetcher_without_an_archive_method_just_fails(tmp_path):
     pipeline.run_once()
 
     assert _only_record(pipeline).error == "page returned HTTP 503"
+
+
+# --- legal boilerplate pages ---
+
+_TERMS = (
+    "By using the website, you signify your consent to these terms of use. If you do not "
+    "agree to these Terms of Use, please do not use the website.\n" + "Clause text. " * 400
+)
+_CONSENT = (
+    "By providing your information you consent to Example.com contacting you by phone, text, "
+    "or email. We do not sell your personal information."
+)
+_OPT_IN = (
+    "Post every blog post 8 times\nDo you agree to receive emails from Tony? You can "
+    "unsubscribe at any time.\nYes, I agree!\nGet Access Now"
+)
+_HEADED = "# Privacy Policy\n\nLast updated 2026.\n" + "We collect data. " * 200
+
+
+@pytest.mark.parametrize("page", [_TERMS, _CONSENT, _OPT_IN, _HEADED])
+def test_legal_boilerplate_page_is_refused_for_good(tmp_path, page: str) -> None:
+    pipeline = _pipeline(_settings(tmp_path), text_fetcher=ScriptedFetcher(text=page))
+    _queue(pipeline, "https://shop.example.com/funnel")
+    pipeline.run_once()
+    record = _only_record(pipeline)
+    assert record.status is ItemStatus.FAILED_PERMANENT
+    assert "legal" in (record.error or "")
+    assert record.note_path is None
+    assert "legal" in pipeline.queue_manager.needs_attention_file.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    "page",
+    [
+        "How to write a privacy policy for your app. " * 20,
+        _LONG_TEXT + " By providing your information you consent to our emails.\n" * 30,
+        # a short real page that also carries a consent line (seen live 2026-11-30)
+        "Free resume templates our coaches use with paying clients. " * 4
+        + _CONSENT
+        + " Try the free tools or work 1:1 with coaches who know how to get you hired." * 4,
+        "Free guide: 1. Record a demo. 2. Cut pauses. 3. Add captions.\n"
+        "Do you agree to receive emails?",
+        "Privacy Policy Generator\nBy using this service, you agree to our terms.\n"
+        "Step 1: Choose the data you collect.\nStep 2: Generate your policy.",
+        "# Terms of art every marketer should know\n\n" + _LONG_TEXT,
+    ],
+)
+def test_pages_that_only_mention_legal_terms_are_kept(tmp_path, page: str) -> None:
+    pipeline = _pipeline(_settings(tmp_path), text_fetcher=ScriptedFetcher(text=page))
+    _queue(pipeline, "https://shop.example.com/guide")
+    pipeline.run_once()
+    assert _only_record(pipeline).status is ItemStatus.DONE

@@ -60,10 +60,14 @@ NEEDS_REREVIEW = "needs-rereview"
 REREVIEWED = "rereviewed"  # done: the review now sees the real links
 DM_TIMEOUT = "dm-timeout"
 FAILED = "failed"
+EXPIRED = "expired"  # unfinished for expire_days: left alone for good
 
 TO_ACT = (PENDING, FOLLOWING, FOLLOWED)
 AWAITING_DM = (COMMENTED, VERIFY_COMMENT)
 OPEN = (COMMENTING, COMMENTED, VERIFY_COMMENT)
+# Never the ones holding a link. A stale awaiting-DM entry expires before any DM poll,
+# which could still press a button or type the keyword.
+EXPIRABLE = (NEEDS_KEYWORD, *TO_ACT, *AWAITING_DM, DM_TIMEOUT, FAILED)
 
 
 # --------------------------------------------------------------------------- detection
@@ -556,6 +560,7 @@ class Runner:
             return self.report
         try:
             self._recover()
+            self._expire()
             done = 0
             for cid, rec in list(self.q["items"].items()):
                 if done >= max_items:
@@ -584,6 +589,25 @@ class Runner:
         for rec in self.q["items"].values():
             if rec["status"] == COMMENTING:
                 _set(rec, VERIFY_COMMENT, self.now(), "found mid-comment on restart")
+
+    def _expire(self) -> None:
+        """Close entries still unfinished after expire_days, counted from the comment,
+        or from enqueue when none was posted. Local bookkeeping: no Instagram traffic."""
+        if not self.apply or not self.cfg.expire_days:
+            return
+        cutoff = self.now() - timedelta(days=self.cfg.expire_days)
+        expired = 0
+        for rec in self.q["items"].values():
+            if rec["status"] not in EXPIRABLE:
+                continue
+            enqueued = rec["events"][0].partition(" ")[0]
+            since = rec.get("commented_at") or _verify_comment_at(rec) or enqueued
+            if _dt(since) < cutoff:
+                _set(rec, EXPIRED, self.now(), f"was {rec['status']}")
+                expired += 1
+        if expired:
+            self.report.say(f"{expired} entr(ies) expired after {self.cfg.expire_days} days")
+            self.save()
 
     def _creator_busy(self, cid: str, rec: dict[str, Any]) -> bool:
         # Two open reels from one creator share one DM thread; replies couldn't be
