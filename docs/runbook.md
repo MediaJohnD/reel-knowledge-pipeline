@@ -350,12 +350,25 @@ it yourself, and the rate limits apply either way):
 - A reel whose DM never brought a link becomes `dm-timeout`. Each `--apply` run
   re-reads up to 10 of those threads, each one weekly and at most 6 times. These
   are reads only and use no write slots.
+- An entry still unfinished 30 days after its comment (or after it was queued, when
+  no comment was posted) becomes `expired` on the next `--apply` run: no more
+  comments, rereads or "tap" listing (`expire_days`, 0 turns it off). Entries that
+  got a link never expire, and `comment-queue link` still works on an expired one.
 - A bot's quick-reply buttons don't render on instagram.com. The queue note lists
   those threads under `Tap in the Instagram app`. Tap the button in the app, and
   the next run picks up the link.
 - The next `review_new_reels.py --apply` re-reviews reels whose links arrived.
   `review_new_reels.py --backfill-comment-gates` lists the older gated `skip`
   reels, and `--apply` re-reviews them.
+
+## What gets refused or relabelled
+
+- A text capture that is only a legal or consent page (terms, privacy notice, cookie
+  policy, email opt-in) is not saved. It fails for good and is listed in
+  `needs-attention.txt`. A page that only mentions those things is kept.
+- A skipped review whose title is a concrete how-to, checklist or video-making recipe
+  is labelled `method`. `review_new_reels.py --backfill-personal` lists past ones,
+  and `--apply` relabels them.
 
 ## Review and the desktop GPU lease
 
