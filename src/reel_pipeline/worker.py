@@ -72,11 +72,13 @@ from reel_pipeline.queue_manager import QueueManager
 from reel_pipeline.skill_writer import SkillWriter
 from reel_pipeline.text_fetcher import (
     ArchiveEligibleError,
+    LegalPageError,
     MediaFound,
     TextFetcher,
     TextFetchError,
     archive_reason,
     get_text_fetcher,
+    is_legal_boilerplate,
 )
 from reel_pipeline.transcriber import Transcriber, get_transcriber
 from reel_pipeline.validators import validate_url
@@ -118,7 +120,7 @@ def _is_terminal_failure(exc: BaseException) -> bool:
     """
     if isinstance(exc, LlmCallError):
         return exc.is_terminal
-    if isinstance(exc, PostUnavailableError):
+    if isinstance(exc, (PostUnavailableError, LegalPageError)):
         return True
     if isinstance(exc, EmptyTranscriptError):
         # Waiting adds no speech to a silent clip and no text to a page that
@@ -533,6 +535,12 @@ class WorkerPipeline:
         return record.attempt_count + 1 >= self.settings.retry.max_attempts
 
     def _capture_text(self, record: StateRecord) -> TranscriptResult:
+        result = self._fetch_text(record)
+        if is_legal_boilerplate(result.text):
+            raise LegalPageError("only a legal or consent page (terms, privacy notice, opt-in)")
+        return result
+
+    def _fetch_text(self, record: StateRecord) -> TranscriptResult:
         """The page's text. When retries have run out on a failure that might have been
         temporary, the archive gets one try before the item gives up."""
         try:
@@ -592,7 +600,9 @@ class WorkerPipeline:
         except TextFetchError as exc:
             reason = str(exc)
         else:
-            if len(result.text.strip()) >= _MEDIA_TEXT_FALLBACK_MIN_CHARS:
+            if is_legal_boilerplate(result.text):
+                reason = "only a legal or consent page"
+            elif len(result.text.strip()) >= _MEDIA_TEXT_FALLBACK_MIN_CHARS:
                 log_context(
                     logger,
                     30,
@@ -601,7 +611,8 @@ class WorkerPipeline:
                     url=url,
                 )
                 return result
-            reason = f"only {len(result.text.strip())} chars"
+            else:
+                reason = f"only {len(result.text.strip())} chars"
         raise type(cause)(f"{cause}; text capture fallback failed: {reason}") from cause
 
     def _cached_download_result(self, content_id: str) -> DownloadResult | None:
