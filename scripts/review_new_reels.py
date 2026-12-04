@@ -2414,7 +2414,15 @@ def main(argv):
 
 def run(argv):
     try:
-        main(argv)
+        try:
+            main(argv)
+        except Exception as e:
+            from reel_pipeline.llm_client import GpuLeaseHeldError
+
+            # rereview paths call the model with no per-item handler
+            if isinstance(e, GpuLeaseHeldError):
+                raise GpuBusy(e.holder) from e
+            raise
     except GpuBusy as e:
         # last line on purpose: the webhook logs only the tail of stdout
         print(f"deferred: GPU lease held by {e}; unreviewed reels are picked up next run")
