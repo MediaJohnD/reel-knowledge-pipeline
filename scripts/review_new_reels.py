@@ -740,7 +740,7 @@ def wait_for_gpu(sleep=time.sleep):
     while who := gpu_holder():
         if _gpu_waited >= GPU_WAIT_S:
             raise GpuBusy(who)
-        print(f"  GPU lease held by {who}; waiting {GPU_POLL_S} s", flush=True)
+        print(f"  GPU lease held by {who}; waiting {GPU_POLL_S} s", file=sys.stderr, flush=True)
         sleep(GPU_POLL_S)
         _gpu_waited += GPU_POLL_S
 
