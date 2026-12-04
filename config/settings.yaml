@@ -347,6 +347,7 @@ comment_gate:
   first_week_follow_wait_seconds: [120, 240]
   dm_min_wait_seconds: 120
   dm_timeout_hours: 48
+  expire_days: 30                 # unfinished entries close (link `comment-queue link` still works)
   dm_recheck_per_run: 10          # read-only re-reads of timed-out threads (late links, app taps)
   dm_recheck_days: 7              # at most one re-read per thread this often
   dm_recheck_max: 6               # then the thread is left alone for good

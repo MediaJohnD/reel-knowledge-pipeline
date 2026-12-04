@@ -1270,7 +1270,9 @@ def gate_verdict(j, keyword, queue_status):
     stands. -> True if overridden."""
     from reel_pipeline import comment_gate as cg
 
-    if keyword is None or queue_status in (cg.LINK_RECEIVED, cg.NEEDS_REREVIEW, cg.REREVIEWED):
+    # expired: the queue will never fetch the link, so the judge's skip stands
+    done = (cg.LINK_RECEIVED, cg.NEEDS_REREVIEW, cg.REREVIEWED, cg.EXPIRED)
+    if keyword is None or queue_status in done:
         return False
     if j["verdict"] != "skip":
         return False
@@ -1332,8 +1334,28 @@ def method_verdict(j, title, pattern=None):
     return True
 
 
+# A concrete how-to (a recipe, checklist or video-making steps) has no repo to cite either,
+# so the judge skips it (2026-11-26 audit: about 15 of 49 skips). Title only.
+HOWTO_RE = re.compile(
+    r"\bhow[- ]to\b|\bstep[- ]by[- ]step\b|\btutorial\b|\bchecklist\b"
+    r"|\bshot list\b|\bhook formula\b"
+    # the verb must open the title: "ViralAI: Create Videos Instantly" is a promo
+    r"|^['\"]?(?:create|creating|make|making|film|filming|edit|editing)\b"
+    r"[^:]{0,40}\b(?:reels?|videos?)\b",
+    re.IGNORECASE,
+)
+
+
+def howto_verdict(j, title):
+    """A skipped reel whose title is a concrete how-to -> `method`."""
+    if j["verdict"] != "skip" or not HOWTO_RE.search(title):
+        return False
+    j["verdict"], j["cap_reason"] = "method", "concrete how-to"
+    return True
+
+
 def relabel(j, about, body="", title=None, pats=None):
-    """Give a `skip` its owner-facing label: career, then method, then personal. A past
+    """Give a `skip` its owner-facing label: career, method, personal, then how-to. A past
     `personal` is re-checked and may move to career or method (its words like "mindset" or
     "follow-up" also name sales content), never back to skip. `about` is title + tags, `title`
     defaults to it. -> True if the verdict changed."""
@@ -1347,6 +1369,7 @@ def relabel(j, about, body="", title=None, pats=None):
         or career_verdict(k, about, job)
         or method_verdict(k, title or about, met)
         or (was == "skip" and personal_verdict(k, about, per))
+        or (was == "skip" and howto_verdict(k, title or about))
     )
     if not hit or k["verdict"] == was:
         return False
@@ -2189,6 +2212,34 @@ def self_check():
     assert relabel(j, "Strategic Salary Negotiation", pats=pats) and j["verdict"] == "career"
     j = {"verdict": "skip"}
     assert relabel(j, "Never Miss Twice habit", pats=pats) and j["verdict"] == "personal"
+    # a concrete how-to is never a skip (2026-11-26 audit); hype and tool promos still are
+    for t in (
+        "How to Create a 2026 Year-End Reel Recap",
+        "How to Confirm Sales Appointments via Text",
+        "Creating Trial Reels to Convert Viewers into Followers",
+        "B-Roll Shot List for Fast Instagram Reels",
+        "Trial Reel Hook Formula for 26k Followers",
+        "Quick Filming Checklist and Automated Footage Organization",
+    ):
+        j = {"verdict": "skip"}
+        assert relabel(j, t, t, pats=pats) and j["verdict"] == "method", (t, j)
+    for t in (
+        "Make $3,500 Weekly Selling AI-Created Shopify Stores",
+        "'Claude Creator Studio: AI-Powered Video Editing & Automation Suite'",
+        "'Ripping: AI-Powered Instagram Reels Generator'",
+        "AI Model Stack for Specialized Frontend to Video Workflows",
+        'Download 46 Custom Video Effects by Commenting "studio"',
+        "ViralAI: Create Videos Instantly - Comment DEMO for Access",
+    ):
+        assert not relabel({"verdict": "skip"}, t, t, pats=pats), t
+    assert not relabel({"verdict": "later"}, "How to Create a Reel", pats=pats)
+    from reel_pipeline import comment_gate as cg
+
+    j = {"verdict": "skip"}  # an expired queue entry will never be fetched
+    assert not gate_verdict(j, "demo", cg.EXPIRED) and j["verdict"] == "skip", j
+    j = {"verdict": "skip"}  # the owner's own interests still win
+    assert relabel(j, "How to Build a Morning Routine habit", pats=pats)
+    assert j["verdict"] == "personal", j
     # a past `personal` label is re-checked and may move to career/method, never back to skip
     j = {"verdict": "personal"}
     assert relabel(j, "Avoid Neediness to Strengthen Your Pricing Power mindset", pats=pats)

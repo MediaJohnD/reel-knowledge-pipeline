@@ -235,6 +235,7 @@ class CommentGateConfig(BaseModel):
     first_week_follow_wait_seconds: tuple[float, float] = (1200, 5400)
     dm_min_wait_seconds: int = 120
     dm_timeout_hours: int = 48
+    expire_days: int = Field(default=30, ge=0)  # unfinished entries close; 0 turns it off
     # Read-only second looks at timed-out threads, for links that came late or after
     # the owner tapped a bot button in the app. Never presses or types anything.
     dm_recheck_per_run: int = Field(default=10, ge=0)  # 0 turns it off

@@ -623,6 +623,62 @@ def test_recheck_keeps_a_shared_thread_apart() -> None:
     assert second["status"] == cg.LINK_RECEIVED and second["links"] == ["https://github.com/b/b"]
 
 
+@pytest.mark.parametrize(
+    "status", [cg.DM_TIMEOUT, cg.FAILED, cg.PENDING, cg.FOLLOWED, cg.NEEDS_KEYWORD]
+)
+def test_unfinished_entry_expires_after_30_days(status: str) -> None:
+    page, q, clock = FakePage(), _queued(), Clock()
+    rec = q["items"]["c1"]
+    rec.update(status=status, creator="alice", dm_text="tap it", thread_url="https://t/1")
+    clock.sleep(31 * 86400)
+    _runner(page, q, clock=clock).run(max_items=3)
+    assert rec["status"] == cg.EXPIRED
+    assert page.actions == [] and page.current == ""  # no Instagram traffic at all
+    assert "Tap in the Instagram app" not in cg.render_queue_page(q, {})
+
+
+@pytest.mark.parametrize("status", [cg.COMMENTED, cg.VERIFY_COMMENT])
+def test_stale_awaiting_dm_expires_before_any_instagram_access(status: str) -> None:
+    page, q, clock = FakePage(), _queued(), Clock()
+    page.bot_reply = []
+    rec = q["items"]["c1"]
+    rec.update(status=status, creator="alice", commented_at=cg._iso(T0))
+    clock.sleep(31 * 86400)
+    _runner(page, q, clock=clock).run(max_items=0)
+    assert rec["status"] == cg.EXPIRED
+    assert page.actions == [] and page.current == ""
+
+
+def test_expiry_counts_from_the_comment_not_the_enqueue() -> None:
+    page, q, clock = FakePage(), _queued(), Clock()
+    page.thread = []
+    clock.sleep(40 * 86400)
+    rec = _timed_out(q, at=clock.now() - timedelta(days=5))
+    _runner(page, q, clock=clock).run(max_items=0)
+    assert rec["status"] == cg.DM_TIMEOUT
+
+
+@pytest.mark.parametrize("status", [cg.LINK_RECEIVED, cg.NEEDS_REREVIEW, cg.REREVIEWED])
+def test_entries_with_a_link_never_expire(status: str) -> None:
+    page, q, clock = FakePage(), _queued(), Clock()
+    rec = q["items"]["c1"]
+    rec.update(status=status)
+    clock.sleep(90 * 86400)
+    _runner(page, q, clock=clock).run(max_items=0)
+    assert rec["status"] == status
+
+
+def test_dry_run_and_zero_days_expire_nothing() -> None:
+    page, q, clock = FakePage(), _queued(), Clock()
+    rec = _timed_out(q)
+    clock.sleep(90 * 86400)
+    _runner(page, q, apply=False, clock=clock).run(max_items=0)
+    assert rec["status"] == cg.DM_TIMEOUT
+    cfg = CommentGateConfig(expire_days=0, dm_recheck_per_run=0)
+    Runner(page, q, cfg, "me", True, now=clock.now, sleep=clock.sleep).run(max_items=0)
+    assert rec["status"] == cg.DM_TIMEOUT
+
+
 def test_queue_page_lists_threads_that_need_a_tap() -> None:
     q = _queued()
     rec = _timed_out(q)

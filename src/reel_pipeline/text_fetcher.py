@@ -185,6 +185,48 @@ class _PageRefused(TextFetchError):
     """A challenge or login wall. The site said no, so no fallback may follow it."""
 
 
+class LegalPageError(TextFetchError):
+    """The page is only terms, a privacy notice or a consent gate. Nothing to save."""
+
+
+# A link-in-bio funnel often yields just its legal text. Each rule keys on how such a
+# page opens (or on it being nothing but a consent line), never on a mere mention.
+_LEGAL_HEADING = re.compile(
+    r"(terms (of (use|service)|(and|&) conditions)|privacy (policy|notice)|cookie policy)"
+    r"( [|-].*)?",
+    re.IGNORECASE,
+)
+_TERMS_OPENING = re.compile(
+    r"by (using|accessing|browsing)( (and|or) (using|accessing|browsing))? (the|this|our) "
+    r"(web ?site|site|service)s?, you (signify|accept|agree|consent|acknowledge)",
+    re.IGNORECASE,
+)
+_CONSENT_GATE = re.compile(
+    r"by providing your ([\w-]+ ){0,3}?(information|info|number|email)[^.]{0,20}you consent"
+    r"|do you agree to receive (emails|texts|messages)",
+    re.IGNORECASE,
+)
+_CONSENT_GATE_MAX_CHARS = 500  # longer pages say something besides the consent line
+# Sentences that belong to the gate itself. What is left over must be next to nothing.
+_CONSENT_WORDS = re.compile(r"consent|agree|privacy|unsubscribe|terms|do not sell", re.IGNORECASE)
+_CONSENT_GATE_MAX_OTHER_CHARS = 80
+_NUMBERED_STEP = re.compile(r"(^|\s)\d[.)]\s")
+
+
+def is_legal_boilerplate(text: str) -> bool:
+    first = next((line for line in text.splitlines() if line.strip()), "")
+    if _LEGAL_HEADING.fullmatch(first.strip("#* \t")):
+        return True
+    flat = " ".join(text.split())
+    if _TERMS_OPENING.match(flat.lstrip("#* ")):
+        return True
+    if len(flat) > _CONSENT_GATE_MAX_CHARS or not _CONSENT_GATE.search(flat):
+        return False
+    other = [s for s in re.split(r"(?<=[.!?])\s+|\n+", text) if not _CONSENT_WORDS.search(s)]
+    rest = " ".join(" ".join(other).split())
+    return len(rest) <= _CONSENT_GATE_MAX_OTHER_CHARS and not _NUMBERED_STEP.search(flat)
+
+
 class MediaFound(Exception):  # noqa: N818 - a signal to the worker, not a failure
     """This link is media. The worker continues with one of these:
 

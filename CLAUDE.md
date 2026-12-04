@@ -43,7 +43,8 @@ The system supports:
   dry-run by default (`--apply` to act). Hard rate limits live in
   `comment_gate:` in `config/settings.yaml`: 3 writes per 15 min, random
   3-6 min gaps, 8 comments per day (the day resets at 07:00 local) in the first week (raised from 3 on 2026-09-28, to 8 on 2026-10-02, at the owner's request). It halts for 24 h on any
-  challenge or action-blocked dialog. Timed-out DM threads get read again (10 per run, weekly, 6 times at most, added 2026-11-01); those are reads and use no write slots. Code never sees or types the password,
+  challenge or action-blocked dialog. Timed-out DM threads get read again (10 per run, weekly, 6 times at most, added 2026-11-01); those are reads and use no write slots. Entries still without a link 30 days after the comment (or the enqueue) expire and are not polled again (`expire_days`, added
+  2026-12-04). Code never sees or types the password,
   never reuses the yt-dlp/gallery-dl cookies, and uses no anti-detection
   tooling. Confined to `comment_gate.py`. See
   `docs/superpowers/specs/2026-09-26-comment-gated-links-design.md`.
