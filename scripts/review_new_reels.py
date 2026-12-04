@@ -8,6 +8,8 @@ Ollama, get the verdict from the pipeline's free LLM waterfall (never Claude), t
 append a "## Review (auto, DATE)" section to the note, add a row to the vault digest
 and record the manifest. Read-only on state.json (no ledger lock needed); note writes
 are skipped while the worker's state.run_once.lock is held. Never raises out per item.
+Before any model call it checks the desktop GPU lease (claim.py registry: benches,
+training, game mode); it waits up to GPU_WAIT_S per run, then defers what is left.
 
   --apply  write   --limit N (default 10)   --note <path>   --self-check
   --research-only <note>  full research + judge, print JSON to stdout, write nothing
@@ -27,6 +29,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from datetime import UTC, date, datetime
 from pathlib import Path
 from urllib.parse import quote, urlsplit
@@ -41,6 +44,12 @@ PROFILE = ROOT / "config" / "owner_profile.yaml"
 PROFILE_EXAMPLE = ROOT / "config" / "owner_profile.example.yaml"
 YTDLP = ROOT / ".venv" / "Scripts" / "yt-dlp.exe"
 CRAWL, SEARX, OLLAMA_MODEL = "http://127.0.0.1:11235", "http://127.0.0.1:8888", "gpt-oss:20b-64k"
+# claim.py registry. The lease is an entry in it, not a file; the key is the desktop GPU only
+# (the laptop and tower have their own). Read-only here.
+CLAIMS = Path.home() / ".claude" / "cache" / "claims.json"
+LEASE_KEY = str((CLAIMS.parent / "local-gpu.lease").resolve()).lower()
+GPU_WAIT_S, GPU_POLL_S = 600, 30  # one budget per run; the webhook kills the review at 1800 s
+_gpu_waited = 0
 VERDICTS = {"try-now", "later", "skip", "already-have"}
 LOGIN_WALLED = ("instagram.com", "facebook.com", "tiktok.com", "fb.watch")
 YT_DOMAINS = ("youtube.com", "youtu.be")
@@ -712,9 +721,34 @@ def youtube(url):
     }
 
 
+class GpuBusy(Exception):
+    """Another holder kept the desktop GPU lease past the wait budget."""
+
+
+def gpu_holder():
+    """Who holds the desktop GPU lease, or None. A missing or unreadable registry is free."""
+    try:
+        held = json.loads(CLAIMS.read_text(encoding="utf-8")).get(LEASE_KEY)
+        return held["who"] if held and held["until"] > time.time() else None
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return None
+
+
+def wait_for_gpu(sleep=time.sleep):
+    """Return once the lease is free; raise GpuBusy when this run's wait budget is spent."""
+    global _gpu_waited
+    while who := gpu_holder():
+        if _gpu_waited >= GPU_WAIT_S:
+            raise GpuBusy(who)
+        print(f"  GPU lease held by {who}; waiting {GPU_POLL_S} s", flush=True)
+        sleep(GPU_POLL_S)
+        _gpu_waited += GPU_POLL_S
+
+
 def condense(settings, text, what):
     if len(text) <= 2500:
         return text
+    wait_for_gpu()
     r = http(
         "POST",
         f"{settings.llm.ollama_host}/api/generate",
@@ -2014,8 +2048,9 @@ def self_check():
     class St:
         llm = type("L", (), {"ollama_host": "http://x"})
 
-    global http
-    real = http
+    global http, CLAIMS
+    real, real_claims = http, CLAIMS
+    CLAIMS = Path("no-such-claims.json")
 
     def http_none(*a, **k):
         return None
@@ -2032,7 +2067,7 @@ def self_check():
         condense(St, "x" * 3000, "w")
         assert "ollama" in USED
     finally:
-        http = real
+        http, CLAIMS = real, real_claims
         USED.clear()
     # 7 needs-human retried up to 3 attempts total, then parked
     mm = {
@@ -2299,7 +2334,11 @@ def main(argv):
     for cid, rec in picks:
         prev = manifest["items"].get(cid, {})
         try:
+            if apply:
+                wait_for_gpu()  # the judge's last waterfall rung is local Ollama too
             res = review_one(settings, cid, rec, apply, key)
+        except GpuBusy:
+            raise  # not a failed review: no manifest entry, no attempt counted
         except Exception as e:  # noqa: BLE001 - one bad item must not stop the batch
             res = {
                 "status": "review_failed",
@@ -2318,5 +2357,13 @@ def main(argv):
         print(f"  {cid}: {res['status']} {res.get('verdict', '')} {res.get('error') or ''}")
 
 
+def run(argv):
+    try:
+        main(argv)
+    except GpuBusy as e:
+        # last line on purpose: the webhook logs only the tail of stdout
+        print(f"deferred: GPU lease held by {e}; unreviewed reels are picked up next run")
+
+
 if __name__ == "__main__":
-    main(sys.argv[1:])
+    run(sys.argv[1:])

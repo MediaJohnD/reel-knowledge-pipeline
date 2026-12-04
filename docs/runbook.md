@@ -357,6 +357,17 @@ it yourself, and the rate limits apply either way):
   `review_new_reels.py --backfill-comment-gates` lists the older gated `skip`
   reels, and `--apply` re-reviews them.
 
+## Review and the desktop GPU lease
+
+`scripts/review_new_reels.py` uses the local Ollama, so it reads the desktop GPU
+lease first (the `local-gpu.lease` entry in `~/.claude/cache/claims.json`; list
+it with `python -I ~/.claude/scripts/claim.py list`). While someone else holds it
+(a bench, training, game mode) the review waits up to 10 minutes per run, then
+prints `deferred: GPU lease held by ...` and exits 0. Unreviewed reels are not
+counted as failed attempts and are picked up by the next run (the next ingested
+link or the nightly "Reel Review" task). The worker's own Ollama fallback rungs
+do not check the lease.
+
 ## Facebook and LinkedIn setup (cookies, optional)
 
 Facebook (like Instagram) generally requires an authenticated session for
