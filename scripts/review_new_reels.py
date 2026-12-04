@@ -2340,6 +2340,10 @@ def main(argv):
         except GpuBusy:
             raise  # not a failed review: no manifest entry, no attempt counted
         except Exception as e:  # noqa: BLE001 - one bad item must not stop the batch
+            from reel_pipeline.llm_client import GpuLeaseHeldError
+
+            if isinstance(e, GpuLeaseHeldError):
+                raise GpuBusy(e.holder) from e  # taken between the wait and the call
             res = {
                 "status": "review_failed",
                 "note_path": rec["note_path"],

@@ -52,7 +52,7 @@ from reel_pipeline.downloader import (
 )
 from reel_pipeline.enricher import Enricher
 from reel_pipeline.image_describer import ImageDescriber, get_image_describer
-from reel_pipeline.llm_client import LlmCallError
+from reel_pipeline.llm_client import GpuLeaseHeldError, LlmCallError
 from reel_pipeline.logging_setup import get_logger, log_context
 from reel_pipeline.models import (
     AUDIO_SUFFIXES,
@@ -97,6 +97,17 @@ def describe_exc(exc: BaseException) -> str:
     repr() always names the type, so use it whenever str() comes back blank.
     """
     return str(exc) or repr(exc)
+
+
+def _gpu_busy(exc: BaseException | None) -> bool:
+    """True when a stage failed only because the local GPU was claimed. The
+    stage modules wrap LlmCallError in their own types, so follow the cause chain.
+    """
+    while exc is not None:
+        if isinstance(exc, GpuLeaseHeldError):
+            return True
+        exc = exc.__cause__
+    return False
 
 
 def _is_terminal_failure(exc: BaseException) -> bool:
@@ -468,7 +479,13 @@ class WorkerPipeline:
             new_error = describe_exc(exc)
             previous_error = record.error
             schedule = self.settings.retry.backoff_schedule_minutes
-            if isinstance(exc, LlmCallError) and exc.is_account_level:
+            if _gpu_busy(exc):
+                # A bench, training or game mode has the GPU. Same as an outage
+                # for the retry budget, but the pass goes on: items that a cloud
+                # rung can serve are unaffected.
+                record.status = ItemStatus.FAILED
+                record.next_retry_at = datetime.now(UTC) + timedelta(minutes=schedule[0])
+            elif isinstance(exc, LlmCallError) and exc.is_account_level:
                 # The provider account is dead (no credit, bad key), which is
                 # equally true of every queued item and says nothing about this
                 # URL. Charging it an attempt walks healthy items to
@@ -513,7 +530,7 @@ class WorkerPipeline:
                     f"{new_error}"
                 )
                 self.queue_manager.append_needs_attention(record.url, reason)
-            elif new_error != previous_error:
+            elif new_error != previous_error and not _gpu_busy(exc):
                 reason = f"processing failed: {new_error}"
                 self.queue_manager.append_needs_attention(record.url, reason)
             log_context(

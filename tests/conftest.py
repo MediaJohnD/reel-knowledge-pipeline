@@ -20,6 +20,14 @@ def _no_real_dns(monkeypatch):
     monkeypatch.setattr(socket, "getaddrinfo", _refuse)
 
 
+@pytest.fixture(autouse=True)
+def _no_real_gpu_lease(monkeypatch, tmp_path):
+    """Local Ollama calls read the machine's claim registry; a bench running here
+    must not change what the tests do.
+    """
+    monkeypatch.setattr(llm_client, "GPU_CLAIMS", tmp_path / "claims.json", raising=False)
+
+
 @pytest.fixture
 def fake_dns(monkeypatch):
     """Installs {hostname: [addresses]}; any other hostname fails to resolve."""
