@@ -678,9 +678,7 @@ def test_youtube_url_variants_of_one_video_are_one_item(tmp_path):
     """m.youtube.com/watch?ra=m&v=ID and youtube.com/watch?v=ID became two notes (2026-12-03)."""
     settings = Settings(project_root=tmp_path)
     qm = QueueManager(settings)
-    first = qm.add_url(
-        "https://m.youtube.com/watch?ra=m&v=dQw4w9WgXcQ", source=QueueSource.WEBHOOK
-    )
+    first = qm.add_url("https://m.youtube.com/watch?ra=m&v=dQw4w9WgXcQ", source=QueueSource.WEBHOOK)
     for variant in (
         "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
         "https://www.youtube.com/watch?app=desktop&v=dQw4w9WgXcQ&t=42s&list=PLx",
