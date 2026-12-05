@@ -541,8 +541,22 @@ _DRIVE_FILE = re.compile(
 _GITHUB_REPO = re.compile(r"^https://github\.com/[^/?#]+/[^/?#]+")
 
 
+# One YouTube video arrives as watch?v= (any subdomain, extra params in any order),
+# youtu.be, shorts, live and embed links - m.youtube.com and youtube.com copies became
+# two notes by 2026-12-03. Ids are case-sensitive. /embed/videoseries and
+# /embed/live_stream are the two 11-character path words that are not ids.
+_YOUTUBE_VIDEO = re.compile(
+    r"^https?://(?:(?:m|music)\.)?"
+    r"(?:youtu\.be/|youtube(?:-nocookie)?\.com/(?:(?:shorts|live|embed|v)/|watch\?(?:[^#]*&)?v=))"
+    r"(?!videoseries|live_stream)([\w-]{11})(?![\w-])"
+)
+
+
 def _dedup_key(normalized_url: str) -> str:
     url = sanitize_url(normalized_url)
+    match = _YOUTUBE_VIDEO.match(url)
+    if match:
+        return f"https://youtube.com/watch?v={match.group(1)}"
     url = _GITHUB_REPO.sub(lambda m: m[0].lower(), url)
     match = _GOOGLE_DOC.match(url)
     if match:

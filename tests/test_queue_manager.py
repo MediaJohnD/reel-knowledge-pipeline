@@ -674,6 +674,33 @@ def test_github_owner_and_repo_case_variants_are_one_item(tmp_path):
     assert len(qm.load_state()) == 3
 
 
+def test_youtube_url_variants_of_one_video_are_one_item(tmp_path):
+    """m.youtube.com/watch?ra=m&v=ID and youtube.com/watch?v=ID became two notes (2026-12-03)."""
+    settings = Settings(project_root=tmp_path)
+    qm = QueueManager(settings)
+    first = qm.add_url("https://m.youtube.com/watch?ra=m&v=dQw4w9WgXcQ", source=QueueSource.WEBHOOK)
+    for variant in (
+        "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+        "https://www.youtube.com/watch?app=desktop&v=dQw4w9WgXcQ&t=42s&list=PLx",
+        "https://youtu.be/dQw4w9WgXcQ?t=42",
+        "https://youtube.com/shorts/dQw4w9WgXcQ",
+        "https://www.youtube.com/live/dQw4w9WgXcQ?feature=share",
+        "https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ",
+        "https://music.youtube.com/watch?v=dQw4w9WgXcQ",
+    ):
+        assert qm.add_url(variant, source=QueueSource.COMMENT_GATE).content_id == first.content_id
+    # Ids are case-sensitive, and non-video pages keep their own identity.
+    for other in (
+        "https://youtube.com/watch?v=DQw4w9WgXcQ",
+        "https://youtube.com/playlist?list=PLx",
+        "https://youtube.com/playlist?list=PLy",
+        "https://youtube.com/embed/videoseries?list=PLx",
+        "https://youtube.com/embed/videoseries?list=PLy",
+    ):
+        assert qm.add_url(other, source=QueueSource.WEBHOOK).content_id != first.content_id
+    assert len(qm.load_state()) == 6
+
+
 def test_drive_folder_view_variants_are_one_item(tmp_path):
     settings = Settings(project_root=tmp_path)
     qm = QueueManager(settings)
