@@ -305,7 +305,7 @@ class GpuLeaseHeldError(LlmCallError):
     """
 
     def __init__(self, holder: str) -> None:
-        super().__init__(f"GPU lease held by {holder}; local Ollama was not called")
+        super().__init__(f"GPU lease held by {holder}; the local model was not called")
         self.holder = holder
 
 
@@ -314,11 +314,11 @@ def gpu_lease_key() -> str:
     return str((GPU_CLAIMS.parent / "local-gpu.lease").resolve()).lower()
 
 
-def _require_free_gpu(settings: Settings) -> None:
-    """Raise when the Ollama about to be called shares a GPU someone has claimed.
-    A missing or unreadable registry is free.
+def _require_free_gpu(server_url: str) -> None:
+    """Raise when the model server about to be called shares a GPU someone has
+    claimed. A missing or unreadable registry is free.
     """
-    if urlsplit(settings.llm.ollama_host).hostname not in _LOCAL_HOSTS:
+    if urlsplit(server_url).hostname not in _LOCAL_HOSTS:
         return
     try:
         held = json.loads(GPU_CLAIMS.read_text(encoding="utf-8")).get(gpu_lease_key())
@@ -419,7 +419,7 @@ def _call_ollama(
     max_tokens: int,
     client: httpx.Client | None = None,
 ) -> str:
-    _require_free_gpu(settings)
+    _require_free_gpu(settings.llm.ollama_host)
     owned_client = client or httpx.Client(timeout=600.0)
     owns_client = client is None
     # gpt-oss takes a reasoning level, not a bool: "medium" is the measured best
@@ -895,6 +895,7 @@ def _call_openai_compat(
                 }
             )
     base_url = settings.llm.openai_compat_base_url.rstrip("/")
+    _require_free_gpu(base_url)
     owned_client = client or httpx.Client(timeout=600.0)
     owns_client = client is None
     try:
@@ -1175,7 +1176,7 @@ def _call_ollama_vision(
     static_prefix: str = "",
     client: httpx.Client | None = None,
 ) -> str:
-    _require_free_gpu(settings)
+    _require_free_gpu(settings.llm.ollama_host)
     combined_prompt = f"{static_prefix}\n\n{prompt}" if static_prefix else prompt
     owned_client = client or httpx.Client(timeout=600.0)
     owns_client = client is None

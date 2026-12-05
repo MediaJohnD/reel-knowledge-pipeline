@@ -125,3 +125,30 @@ def test_worker_defers_without_burning_an_attempt(tmp_path):
     assert summary.provider_outage is None  # other items can still finish on cloud rungs
     needs_attention = settings.inbox_dir / "needs-attention.txt"
     assert not needs_attention.exists() or "bench-session" not in needs_attention.read_text("utf-8")
+
+
+def compat_settings(base_url: str) -> Settings:
+    return Settings(llm=LlmConfig(provider="openai_compat", openai_compat_base_url=base_url))
+
+
+@pytest.mark.parametrize("vision", [False, True])
+def test_held_lease_sends_nothing_to_a_local_openai_compat_server(tmp_path, vision):
+    """LM Studio, Lemonade or llama.cpp on this machine use the same GPU as Ollama."""
+    hold()
+    settings = compat_settings("http://localhost:1234/v1")
+    sent: list[str] = []
+    with pytest.raises(llm_client.GpuLeaseHeldError, match="bench-session"):
+        if vision:
+            vision_call(settings, recording_client(sent), tmp_path)
+        else:
+            text_call(settings, recording_client(sent))
+    assert sent == []
+
+
+def test_openai_compat_on_another_machine_ignores_the_desktop_lease():
+    hold()
+    sent: list[str] = []
+    with pytest.raises(llm_client.LlmCallError) as caught:
+        text_call(compat_settings("http://100.64.0.1:1234/v1"), recording_client(sent))
+    assert not isinstance(caught.value, llm_client.GpuLeaseHeldError)
+    assert sent == ["100.64.0.1"]
