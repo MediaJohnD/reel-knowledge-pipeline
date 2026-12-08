@@ -10,11 +10,14 @@ Read the transcript carefully and respond with **only** a single JSON object
   libraries, or services explicitly mentioned. Empty array if none.
 - `key_takeaways` (array of strings): 3-6 concrete, standalone takeaways a
   reader could act on without watching the source.
-- `high_signal` (boolean): true only if the transcript contains a reusable,
-  generalizable workflow, technique, or process (not just an opinion, review,
-  or one-off anecdote) that would be worth turning into a reusable skill.
+- `high_signal` (boolean): true when the transcript teaches something a
+  person could follow to produce a result: a step-by-step procedure, a
+  concrete checklist or framework applied to a task, or a tool setup with the
+  actual steps, inputs, or settings. False for tool or repo roundups with no
+  how-to, news or announcements, product promos, opinion, motivation, and
+  personal anecdotes, even when useful. When unsure, false.
 - `skill_candidate_reason` (string or null): if `high_signal` is true, a
-  one-sentence explanation of what reusable workflow this content teaches and
+  one-sentence explanation naming the procedure this content teaches and
   why it's worth capturing as a skill. Null if `high_signal` is false.
 
 Rules:

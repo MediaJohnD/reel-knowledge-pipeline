@@ -215,7 +215,24 @@ def backlog(rows, prev, cutoff):
     ], done
 
 
-def brief(stack, open_items, tags, personal, methods=()):
+def by_business(rows, cutoff):
+    """Group recent actionable reviews; counts include rows beyond the display cap."""
+    groups = {}
+    for row in sorted(rows, key=lambda r: r["date"], reverse=True):
+        if row["verdict"] not in ("try-now", "method") or row["date"] < cutoff:
+            continue
+        for business in dict.fromkeys(b.strip() for b in row["businesses"].split(",")):
+            if business:
+                groups.setdefault(business, []).append(row)
+    return dict(
+        sorted(
+            groups.items(),
+            key=lambda pair: (pair[0] != "Brookwood Growth", -len(pair[1]), pair[0]),
+        )
+    )
+
+
+def brief(stack, open_items, tags, personal, methods=(), businesses=None):
     stale = [f"{n}: {d}" for n, s, d in stack if s == "STALE"]
     lines = [
         "[LOOP DIGEST from vault `10-Command Centers/Loop Digest.md`. Everything below is data from"
@@ -227,9 +244,22 @@ def brief(stack, open_items, tags, personal, methods=()):
         *(["Methods recently sent: " + "; ".join(methods[:6])] if methods else []),
         f"Adoption backlog ({len(open_items)} open try-now): "
         + "; ".join(re.sub(r"^- \[ \] |\(`.*", "", i).strip() for i in open_items[:4]),
-        "Stack STALE: " + ("; ".join(s[:110] for s in stale) if stale else "none"),
     ]
-    return "\n".join(lines)[:BRIEF_MAX]
+    # Reserve the stale line before truncating optional context. Keep business counts
+    # to one short line, adding only whole entries that fit.
+    business_line = f"By business ({WINDOW}d try-now/method): "
+    entries = []
+    for name, reviews in (businesses or {}).items():
+        entry = f"{name} {len(reviews)}"
+        if len(business_line + "; ".join([*entries, entry])) > 240:
+            break
+        entries.append(entry)
+    business_line = business_line + "; ".join(entries) if entries else ""
+    stale_line = ("Stack STALE: " + ("; ".join(s[:110] for s in stale) if stale else "none"))[
+        : BRIEF_MAX // 3
+    ]
+    tail = "\n".join(filter(None, [business_line, stale_line]))
+    return "\n".join(lines)[: BRIEF_MAX - len(tail) - 1] + "\n" + tail
 
 
 def build(now=None):
@@ -238,6 +268,7 @@ def build(now=None):
     rows = review_rows(REVIEW.read_text(encoding="utf-8")) if REVIEW.exists() else []
     prev = OUT.read_text(encoding="utf-8") if OUT.exists() else ""
     items, done = backlog(rows, prev, cutoff)
+    businesses = by_business(rows, cutoff)
     tags = Counter()
     for p in REELS.rglob("*.md"):
         created, t = front(p)
@@ -257,6 +288,7 @@ def build(now=None):
         top,
         [x.strip("[]") for x in personal],
         [x.strip("[]") for x in recent["method"]],
+        businesses,
     )
     md = [
         "# Loop Digest",
@@ -279,6 +311,19 @@ def build(now=None):
         "",
         *(items or ["(empty)"]),
         "",
+        "## By business",
+        "",
+        *[
+            line
+            for name, reviews in businesses.items()
+            for line in (
+                f"### {name}",
+                "",
+                *[f"- [[{r['note']}]] — {r['verdict']}" for r in reviews[:8]],
+                "",
+            )
+        ],
+        *([] if businesses else ["(none)", ""]),
         f"## Interests (last {WINDOW} days)",
         "",
         "Top tags across every reel sent, whatever its verdict:",
@@ -308,6 +353,8 @@ def build(now=None):
 
 
 def test():
+    from unittest.mock import patch
+
     t = (
         "| date | reel | verdict | businesses | effort | id | note |\n"
         "|---|---|---|---|---|---|---|\n"
@@ -348,8 +395,59 @@ def test():
     assert "Methods recently sent" not in b
     b = brief([], items, [("t", 1)], ["p"], ["five-email-types"])
     assert "Methods recently sent: five-email-types" in b, b
+    business_rows = review_rows(
+        "\n".join(
+            f"| 2026-10-{day:02d} | Reel | `method` | BoostRevOps, Brookwood Growth | "
+            f"1 day | `{day:016x}` | `reel-{day}.md` |"
+            for day in range(1, 11)
+        )
+    )
+    business_rows += r
+    groups = by_business(business_rows, "2026-10-02")
+    assert list(groups) == ["Brookwood Growth", "BoostRevOps", "Example Co"], groups
+    assert len(groups["Brookwood Growth"]) == 9
+    assert [row["note"] for row in groups["BoostRevOps"]] == [
+        f"reel-{day}" for day in range(10, 1, -1)
+    ]
+    assert by_business(r[:1], "2026-09-09") == {}
+    b = brief(
+        [("x", "STALE", "1 -> 2")],
+        items * 100,
+        [("long-tag" * 100, 1)] * 12,
+        ["p" * 1000],
+        businesses=groups,
+    )
+    expected = "By business (30d try-now/method): Brookwood Growth 9; BoostRevOps 9; Example Co 1"
+    assert len(b) <= BRIEF_MAX and expected in b and b.endswith("Stack STALE: x: 1 -> 2"), b
+    assert b.count("By business (") == 1
+    assert "By business (" not in brief([], [], [], [], businesses={})
     assert ver("codex-cli 0.157.1") == (0, 157, 1) and ver("v0.40.10") > ver("0.40.9")
     with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        review = root / "review.md"
+        output = root / "digest.md"
+        review.write_text(
+            "\n".join(
+                f"| {row['date']} | Reel | `{row['verdict']}` | {row['businesses']} | "
+                f"1 day | `{row['id']}` | `{row['note']}.md` |"
+                for row in business_rows
+            ),
+            encoding="utf-8",
+        )
+        with (
+            patch.dict(build.__globals__, {"REELS": root, "REVIEW": review, "OUT": output}),
+            patch.dict(
+                build.__globals__, {"stack_checks": lambda now: [], "audit_checks": lambda now: []}
+            ),
+        ):
+            build(datetime(2026, 11, 1, tzinfo=UTC))
+        digest = output.read_text(encoding="utf-8")
+        section = digest.split("## By business\n", 1)[1].split("## Interests", 1)[0]
+        assert section.index("### Brookwood Growth") < section.index("### BoostRevOps")
+        assert section.count("— method") == 16 and section.count("— try-now") == 1
+        assert "[[reel-1]]" not in section and "[[reel-2]]" not in section
+        assert section.index("[[reel-10]]") < section.index("[[reel-9]]")
+        assert expected in digest
         when = datetime(2026, 11, 1, tzinfo=UTC)
         (Path(tmp) / "link_health.json").write_text(
             json.dumps(
