@@ -221,15 +221,32 @@ def test_wait_for_bindable_disabled_by_zero_timeout():
 
     assert slept == []
 
-@pytest.mark.parametrize("failure,attempts,expected", [
-    ("401", 1, 1), ("403", 1, 1), ("404", 1, 1), ("410", 1, 1),
-    ("408", 1, 1), ("429", 1, 1), ("500", 1, 1),
-    ("403", 3, 1), ("timeout", 1, 1), ("unexpected", 1, 1),
-    ("llm", 1, 1), ("gpu", 1, 1), ("gone", 3, 0),
-    ("environment", 1, 1), ("mixed", 1, 1),
-    ("account", 3, 1), ("llm-terminal", 3, 1),
-    ("legal", 3, 0), ("empty", 3, 0), ("all-sources", 1, 1),
-])
+
+@pytest.mark.parametrize(
+    "failure,attempts,expected",
+    [
+        ("401", 1, 1),
+        ("403", 1, 1),
+        ("404", 1, 1),
+        ("410", 1, 1),
+        ("408", 1, 1),
+        ("429", 1, 1),
+        ("500", 1, 1),
+        ("403", 3, 1),
+        ("timeout", 1, 1),
+        ("unexpected", 1, 1),
+        ("llm", 1, 1),
+        ("gpu", 1, 1),
+        ("gone", 3, 0),
+        ("environment", 1, 1),
+        ("mixed", 1, 1),
+        ("account", 3, 1),
+        ("llm-terminal", 3, 1),
+        ("legal", 3, 0),
+        ("empty", 3, 0),
+        ("all-sources", 1, 1),
+    ],
+)
 def test_run_once_source_failure_exit(tmp_path, monkeypatch, failure, attempts, expected):
     import httpx
     from test_worker_flow import FakeDownloader, build_pipeline
@@ -299,8 +316,10 @@ def test_run_once_source_failure_exit(tmp_path, monkeypatch, failure, attempts, 
         assert "permanent failure" in settings.needs_attention_file.read_text(encoding="utf-8")
     assert result.exit_code == expected, result.stdout
 
-@pytest.mark.parametrize("statuses", [(403,), (404,), (410,), (500,), (408,), (429,),
-                                       (403, 404), (403, 500)])
+
+@pytest.mark.parametrize(
+    "statuses", [(403,), (404,), (410,), (500,), (408,), (429,), (403, 404), (403, 500)]
+)
 @pytest.mark.parametrize("prior_attempts", [0, 1, 2, 3, 4])
 def test_run_once_real_page_http_exit(tmp_path, monkeypatch, statuses, prior_attempts):
     import httpx
@@ -346,6 +365,7 @@ def test_run_once_real_page_http_exit(tmp_path, monkeypatch, statuses, prior_att
     assert all(url in attention for url in urls)
     assert all(url in requests for url in urls)
 
+
 @pytest.mark.parametrize("service", ["github", "notion"])
 @pytest.mark.parametrize("status", [401, 403])
 @pytest.mark.parametrize("dispatch", [False, True])
@@ -363,7 +383,8 @@ def test_run_once_real_api_http_remains_failure(tmp_path, monkeypatch, service, 
     settings = make_settings(tmp_path)
     settings.retry.max_attempts = 1
     url = (
-        "https://github.com/owner/repo" if service == "github"
+        "https://github.com/owner/repo"
+        if service == "github"
         else "https://workspace.notion.site/Page-0123456789abcdef0123456789abcdef"
     )
     transport = httpx.MockTransport(lambda request: httpx.Response(status))
