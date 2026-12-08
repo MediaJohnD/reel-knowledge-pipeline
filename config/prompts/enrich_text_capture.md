@@ -14,12 +14,16 @@ after) with exactly these keys:
 - `key_takeaways` (array of strings): 3-6 concrete, standalone takeaways a
   reader could act on without opening the source (e.g. what problem this
   solves, how to use it, what makes it notable).
-- `high_signal` (boolean): true only if this is a genuinely useful,
-  reusable tool, technique, or reference (not a trivial or abandoned
-  project) that would be worth turning into a reusable skill.
+- `high_signal` (boolean): true when the page teaches something a person
+  could follow to produce a result: a step-by-step procedure, a concrete
+  checklist or framework applied to a task, or a tool with real usage
+  instructions (install, configure, run). False for awesome-lists or repo
+  roundups with no how-to, news or announcements, marketing or landing pages,
+  opinion, and trivial or abandoned projects, even when useful. When unsure,
+  false.
 - `skill_candidate_reason` (string or null): if `high_signal` is true, a
-  one-sentence explanation of what reusable capability this content offers
-  and why it's worth capturing as a skill. Null if `high_signal` is false.
+  one-sentence explanation naming the procedure or tool usage this content
+  teaches and why it's worth capturing as a skill. Null if `high_signal` is false.
 
 Rules:
 - Output valid JSON only. Do not wrap it in markdown code fences.
