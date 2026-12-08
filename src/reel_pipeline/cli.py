@@ -108,6 +108,7 @@ def run_once() -> None:
 
     summary = build_worker(settings).run_once()
     typer.echo(f"processed={summary.processed} done={summary.done} failed={summary.failed}")
+    typer.echo(f"source_failures_ignored={summary.source_failures_ignored}")
     for path in summary.note_paths:
         typer.echo(f"  note: {path}")
     for path in summary.skill_paths:
@@ -118,7 +119,7 @@ def run_once() -> None:
         typer.echo(f"  stopped early - LLM provider account failure: {summary.provider_outage}")
         typer.echo("  remaining items were left PENDING and will retry once it is fixed.")
 
-    if summary.failed:
+    if summary.provider_outage or summary.failed > summary.source_failures_ignored:
         raise typer.Exit(code=1)
 
 

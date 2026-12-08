@@ -74,6 +74,7 @@ from reel_pipeline.text_fetcher import (
     ArchiveEligibleError,
     LegalPageError,
     MediaFound,
+    SourceHTTPError,
     TextFetcher,
     TextFetchError,
     archive_reason,
@@ -197,6 +198,7 @@ class RunSummary:
     # is failing (see WorkerPipeline.process_item). Distinct from `errors`:
     # those are per-item, this one means the remaining queue was never tried.
     provider_outage: str | None = None
+    source_failures_ignored: int = 0
 
 
 class WorkerPipeline:
@@ -226,6 +228,7 @@ class WorkerPipeline:
         self._provider_outage: str | None = None
 
     def process_item(self, record: StateRecord) -> StateRecord:
+        self._source_failure_ignored = False
         try:
             transcript: TranscriptResult | None = None
             enrichment: EnrichmentResult | None = None
@@ -521,6 +524,25 @@ class WorkerPipeline:
                         minutes=schedule[backoff_index]
                     )
             record.error = new_error
+            # Page 4xx do not fail the pass even while their normal retries
+            # remain. Other content failures qualify only once we give up.
+            self._source_failure_ignored = (
+                not _cause(exc, LlmCallError)
+                and not _cause(exc, GpuLeaseHeldError)
+                and (
+                    (
+                        isinstance(exc, SourceHTTPError)
+                        and 400 <= exc.status_code < 500
+                        and exc.status_code not in (408, 429)
+                    )
+                    or (
+                        record.status is ItemStatus.FAILED_PERMANENT
+                        and isinstance(
+                            exc, (PostUnavailableError, LegalPageError, EmptyTranscriptError)
+                        )
+                    )
+                )
+            )
             # Log a fresh needs-attention line when this is a new failure (first
             # occurrence, or the error changed) - not on every identical retry, which
             # would otherwise grow needs-attention.txt by one line per run-once forever.
@@ -939,6 +961,7 @@ class WorkerPipeline:
         summary = RunSummary()
         self._provider_outage = None
         for record in actionable:
+            self._source_failure_ignored = False
             result = self.process_item(record)
             summary.processed += 1
             if result.status is ItemStatus.DONE:
@@ -949,6 +972,8 @@ class WorkerPipeline:
                     summary.skill_paths.append(result.skill_path)
             else:
                 summary.failed += 1
+                if self._source_failure_ignored:
+                    summary.source_failures_ignored += 1
                 if result.error:
                     summary.errors.append(f"{result.content_id}: {result.error}")
             if self._provider_outage is not None:
