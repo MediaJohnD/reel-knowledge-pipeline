@@ -220,3 +220,170 @@ def test_wait_for_bindable_disabled_by_zero_timeout():
         )
 
     assert slept == []
+
+@pytest.mark.parametrize("failure,attempts,expected", [
+    ("401", 1, 1), ("403", 1, 1), ("404", 1, 1), ("410", 1, 1),
+    ("408", 1, 1), ("429", 1, 1), ("500", 1, 1),
+    ("403", 3, 1), ("timeout", 1, 1), ("unexpected", 1, 1),
+    ("llm", 1, 1), ("gpu", 1, 1), ("gone", 3, 0),
+    ("environment", 1, 1), ("mixed", 1, 1),
+    ("account", 3, 1), ("llm-terminal", 3, 1),
+    ("legal", 3, 0), ("empty", 3, 0), ("all-sources", 1, 1),
+])
+def test_run_once_source_failure_exit(tmp_path, monkeypatch, failure, attempts, expected):
+    import httpx
+    from test_worker_flow import FakeDownloader, build_pipeline
+
+    from reel_pipeline.downloader import PostUnavailableError
+    from reel_pipeline.llm_client import GpuLeaseHeldError, LlmCallError
+    from reel_pipeline.text_fetcher import LegalPageError, TextFetchError
+    from reel_pipeline.worker import EmptyTranscriptError
+
+    settings = make_settings(tmp_path)
+    settings.retry.max_attempts = attempts
+    calls = []
+
+    class FailingFetcher:
+        def fetch(self, url, content_id):
+            calls.append(url)
+            kind = "unexpected" if failure == "mixed" and len(calls) == 2 else failure
+            if kind == "all-sources":
+                kind = "404"
+            if kind == "account":
+                raise LlmCallError("account unavailable", status_code=402)
+            if kind == "llm-terminal":
+                raise LlmCallError("invalid request", status_code=400)
+            if kind == "legal":
+                raise LegalPageError("legal page")
+            if kind == "empty":
+                raise EmptyTranscriptError("empty source")
+            if kind in ("401", "403", "404", "410", "408", "429", "500", "mixed"):
+                response = httpx.Response(
+                    403 if kind == "mixed" else int(kind), request=httpx.Request("GET", url)
+                )
+                try:
+                    response.raise_for_status()
+                except httpx.HTTPStatusError as exc:
+                    raise TextFetchError("API request failed") from exc
+            if kind == "gone":
+                raise PostUnavailableError("post removed")
+            if kind == "llm":
+                try:
+                    raise LlmCallError("provider rejected request", status_code=403)
+                except LlmCallError as exc:
+                    raise TextFetchError("wrapped provider error") from exc
+            if kind == "gpu":
+                raise GpuLeaseHeldError("test")
+            if kind == "timeout":
+                raise httpx.ReadTimeout("source timed out")
+            if kind == "environment":
+                raise NotImplementedError("subprocess unavailable")
+            raise RuntimeError("unexpected failure")
+
+    pipeline = build_pipeline(settings, FakeDownloader(), text_fetcher=FailingFetcher())
+    urls = ["https://example.com/article"]
+    if failure in ("mixed", "all-sources"):
+        urls.append("https://example.com/second")
+    pipeline.queue_manager.queue_file.write_text("\n".join(urls), encoding="utf-8")
+    monkeypatch.setattr("reel_pipeline.cli.get_settings", lambda: settings)
+    monkeypatch.setattr("reel_pipeline.worker.build_worker", lambda _: pipeline)
+    monkeypatch.setattr("reel_pipeline.cli.configure_logging", lambda *a, **kw: None)
+
+    result = runner.invoke(app, ["run-once"])
+
+    assert f"failed={len(urls)}" in result.stdout
+    assert "  error:" in result.stdout
+    records = pipeline.queue_manager.load_state().values()
+    if expected == 0:
+        assert all(r.status is ItemStatus.FAILED_PERMANENT for r in records)
+        assert "permanent failure" in settings.needs_attention_file.read_text(encoding="utf-8")
+    assert result.exit_code == expected, result.stdout
+
+@pytest.mark.parametrize("statuses", [(403,), (404,), (410,), (500,), (408,), (429,),
+                                       (403, 404), (403, 500)])
+@pytest.mark.parametrize("prior_attempts", [0, 1, 2, 3, 4])
+def test_run_once_real_page_http_exit(tmp_path, monkeypatch, statuses, prior_attempts):
+    import httpx
+    from test_worker_flow import FakeDownloader, build_pipeline
+
+    from reel_pipeline.text_fetcher import GenericHtmlFetcher
+
+    settings = make_settings(tmp_path)
+    settings.retry.max_attempts = 5
+    urls = [f"https://example.com/page-{i}" for i in range(len(statuses))]
+    requests = []
+
+    def respond(request):
+        requests.append(str(request.url))
+        if request.url.host == "archive.org":
+            return httpx.Response(200, json={"archived_snapshots": {}})
+        return httpx.Response(statuses[urls.index(str(request.url))])
+
+    with httpx.Client(transport=httpx.MockTransport(respond)) as client:
+        pipeline = build_pipeline(
+            settings, FakeDownloader(), text_fetcher=GenericHtmlFetcher(settings, client)
+        )
+        for url in urls:
+            record = pipeline.queue_manager.add_url(url, QueueSource.QUEUE_FILE)
+            record.attempt_count = prior_attempts
+            pipeline.queue_manager.update_record(record)
+        monkeypatch.setattr("reel_pipeline.cli.get_settings", lambda: settings)
+        monkeypatch.setattr("reel_pipeline.worker.build_worker", lambda _: pipeline)
+        monkeypatch.setattr("reel_pipeline.cli.configure_logging", lambda *a, **kw: None)
+        result = runner.invoke(app, ["run-once"])
+
+    count = sum(400 <= status < 500 and status not in (408, 429) for status in statuses)
+    assert result.exit_code == (0 if count == len(statuses) else 1), result.stdout
+    assert f"failed={len(statuses)}" in result.stdout
+    assert result.stdout.count("  error:") == len(statuses)
+    assert f"source_failures_ignored={count}" in result.stdout
+    expected_status = ItemStatus.FAILED if prior_attempts < 4 else ItemStatus.FAILED_PERMANENT
+    for record in pipeline.queue_manager.load_state().values():
+        assert record.status is expected_status
+        assert record.attempt_count == prior_attempts + 1
+        assert (record.next_retry_at is not None) == (prior_attempts < 4)
+    attention = settings.needs_attention_file.read_text(encoding="utf-8")
+    assert all(url in attention for url in urls)
+    assert all(url in requests for url in urls)
+
+@pytest.mark.parametrize("service", ["github", "notion"])
+@pytest.mark.parametrize("status", [401, 403])
+@pytest.mark.parametrize("dispatch", [False, True])
+def test_run_once_real_api_http_remains_failure(tmp_path, monkeypatch, service, status, dispatch):
+    import httpx
+    from test_worker_flow import FakeDownloader, build_pipeline
+
+    from reel_pipeline.text_fetcher import (
+        DispatchingTextFetcher,
+        GenericHtmlFetcher,
+        GitHubFetcher,
+        NotionFetcher,
+    )
+
+    settings = make_settings(tmp_path)
+    settings.retry.max_attempts = 1
+    url = (
+        "https://github.com/owner/repo" if service == "github"
+        else "https://workspace.notion.site/Page-0123456789abcdef0123456789abcdef"
+    )
+    transport = httpx.MockTransport(lambda request: httpx.Response(status))
+    with httpx.Client(transport=transport) as client:
+        fetcher = (GitHubFetcher if service == "github" else NotionFetcher)(settings, client)
+        if dispatch:
+            router = DispatchingTextFetcher(settings)
+            setattr(router, f"_{service}", fetcher)
+            router._generic_html = GenericHtmlFetcher(settings, client)
+            fetcher = router
+        pipeline = build_pipeline(settings, FakeDownloader(), text_fetcher=fetcher)
+        pipeline.queue_manager.add_url(url, QueueSource.QUEUE_FILE)
+        monkeypatch.setattr("reel_pipeline.cli.get_settings", lambda: settings)
+        monkeypatch.setattr("reel_pipeline.worker.build_worker", lambda _: pipeline)
+        monkeypatch.setattr("reel_pipeline.cli.configure_logging", lambda *a, **kw: None)
+        result = runner.invoke(app, ["run-once"])
+
+    assert result.exit_code == 1, result.stdout
+    assert "source_failures_ignored=0" in result.stdout
+    assert "  error:" in result.stdout
+    assert "API request" in result.stdout
+    (record,) = pipeline.queue_manager.load_state().values()
+    assert record.status is ItemStatus.FAILED_PERMANENT

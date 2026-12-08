@@ -173,6 +173,14 @@ class TextFetchError(RuntimeError):
     """Raised when fetching or extracting text content fails."""
 
 
+class SourceHTTPError(TextFetchError):
+    """The source page itself returned 4xx, rather than a service API."""
+
+    def __init__(self, message: str, *, status_code: int):
+        super().__init__(message)
+        self.status_code = status_code
+
+
 class ArchiveEligibleError(TextFetchError):
     """The site failed (a 5xx, or it couldn't be reached), rather than saying no.
 
@@ -1769,9 +1777,13 @@ class GenericHtmlFetcher:
             try:
                 return self._fetch_archived(client, url, content_id, f"returned HTTP {status}")
             except TextFetchError as exc:
-                raise TextFetchError(f"{message}; no usable archived copy ({exc})") from exc
+                raise SourceHTTPError(
+                    f"{message}; no usable archived copy ({exc})", status_code=status
+                ) from exc
         if status >= 500:
             raise ArchiveEligibleError(message)
+        if 400 <= status < 500:
+            raise SourceHTTPError(message, status_code=status)
         raise TextFetchError(message)
 
     def _route_response(
@@ -2154,6 +2166,12 @@ class DispatchingTextFetcher:
             try:
                 return self._generic_html.fetch(url, content_id)
             except TextFetchError as second:
+                if isinstance(second, SourceHTTPError):
+                    # The API failure may be our credentials or rate limit, so
+                    # this combined failure must retain its operational meaning.
+                    raise TextFetchError(
+                        f"{first}; generic fetch also failed: {second}"
+                    ) from second
                 raise type(second)(f"{first}; generic fetch also failed: {second}") from second
 
 
