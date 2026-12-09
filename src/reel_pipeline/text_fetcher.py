@@ -1667,6 +1667,16 @@ def _hls_parts(playlist: str, base_url: str) -> tuple[list[str], bool]:
     return parts, current_map is not None
 
 
+_THREADS_HOSTS = ("threads.com", "threads.net")
+# /@handle/post/<code>, the only page shape that is one post.
+_THREADS_POST_PATH_RE = re.compile(r"^/@([\w.]+)/post/([\w-]+)/?$")
+
+
+def _is_threads_url(url: str) -> bool:
+    host = (urlparse(url).hostname or "").lower()
+    return any(host == h or host.endswith("." + h) for h in _THREADS_HOSTS)
+
+
 class GenericHtmlFetcher:
     """Streaming GET for any public link classify_url_kind() routed here as "text"
     (blog posts, Google Docs and Sheets exports, feeds, data files, documents, ...).
@@ -1679,6 +1689,8 @@ class GenericHtmlFetcher:
     - Text, JSON and feeds become text. Documents are attached to the vault.
     - Audio, video, images and HLS streams are saved and handed on through MediaFound.
     - A redirect onto an allow-listed media host is handed on through MediaFound too.
+    - A Threads link is read only from its post page's og:description, never rendered
+      (see _fetch_threads_post).
 
     A 404 or 410 tries the Wayback Machine at once. A 5xx or a connection failure raises
     ArchiveEligibleError, and the worker tries the archive only when retries run out. A
@@ -1695,6 +1707,8 @@ class GenericHtmlFetcher:
         owned_client = self._client or _guarded_client()
         owns_client = self._client is None
         try:
+            if _is_threads_url(url):
+                return self._fetch_threads_post(owned_client, url, content_id)
             google_doc = _GOOGLE_DOC_RE.match(url)
             if google_doc:
                 return self._fetch_google_export(owned_client, url, google_doc, content_id)
@@ -1705,6 +1719,9 @@ class GenericHtmlFetcher:
 
     def fetch_archived(self, url: str, content_id: str, reason: str) -> TranscriptResult:
         """The Wayback copy of a page, for the worker when retries have run out."""
+        if _is_threads_url(url):
+            # An archived Threads page is the same mixed feed the render sees.
+            raise TextFetchError(f"no archive fallback for Threads link {url!r} ({reason})")
         owned_client = self._client or _guarded_client()
         owns_client = self._client is None
         try:
@@ -1722,6 +1739,54 @@ class GenericHtmlFetcher:
             backend=backend,
             duration_seconds=None,
         )
+
+    def _fetch_threads_post(
+        self, client: httpx.Client, url: str, content_id: str
+    ) -> TranscriptResult:
+        """A Threads post from its server-rendered page, never from a render.
+
+        Sent as the descriptive bot UA, Threads answers a /share/<id> link with a 302 to
+        the post's canonical page, whose og:description is the post text. A browser UA
+        gets an app shell instead, and rendering that shell mixes "Related threads" into
+        the page: on 2026-12-09 trafilatura picked one of those unrelated posts and the
+        note for a Xiaomi model post came out about the NDAA. So the canonical post page
+        is the only success; anything else is an error, with no render, metadata or
+        archive fallback.
+        """
+        try:
+            response = client.get(url, headers={"User-Agent": _BOT_UA})
+        except httpx.InvalidURL as exc:
+            raise TextFetchError(f"failed to fetch Threads link {url!r}: {exc}") from exc
+        except httpx.HTTPError as exc:
+            raise TextFetchError(f"failed to fetch Threads link {url!r}: {exc}") from exc
+        if response.status_code != 200:
+            message = f"Threads link {url!r} returned HTTP {response.status_code}"
+            if 400 <= response.status_code < 500:
+                raise SourceHTTPError(message, status_code=response.status_code)
+            raise TextFetchError(message)
+        markup = response.text
+        meta: dict[str, str] = {}
+        for tag in _META_TAG_RE.findall(markup):
+            attributes = _tag_attrs(tag)
+            key = (attributes.get("property") or attributes.get("name") or "").lower()
+            if key in ("og:url", "og:description") and "content" in attributes:
+                meta.setdefault(key, html_lib.unescape(attributes["content"]).strip())
+        canonical = meta.get("og:url", "")
+        post = _THREADS_POST_PATH_RE.match(urlparse(canonical).path or "")
+        landed = _THREADS_POST_PATH_RE.match(urlparse(str(response.url)).path or "")
+        if not (_is_threads_url(canonical) and post and landed and post[2] == landed[2]):
+            raise TextFetchError(
+                f"Threads link {url!r} did not resolve to a post page "
+                f"(landed on {str(response.url)!r}); not rendering it, because a rendered "
+                "Threads page mixes in unrelated posts"
+            )
+        text = meta.get("og:description", "")
+        if not text:
+            raise TextFetchError(f"Threads post {canonical!r} has no post text in its page")
+        lines = [text, "", f"Posted by @{post[1]} on Threads: {canonical}"]
+        if text.endswith(("…", "...")):
+            lines.append("[The page's post text may be cut short]")
+        return self._result(content_id, "\n".join(lines), "threads-post")
 
     def _fetch_google_export(
         self, client: httpx.Client, url: str, google_doc: re.Match[str], content_id: str
