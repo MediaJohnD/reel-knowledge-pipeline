@@ -34,6 +34,8 @@ from datetime import UTC, date, datetime
 from pathlib import Path
 from urllib.parse import quote, urlsplit
 
+from reel_pipeline.tool_aliases import context7_matches_tool, known_tool_url
+
 ROOT = Path(__file__).resolve().parent.parent
 MANIFEST = ROOT / "data" / "review" / "reviewed.json"
 DIGEST_NAME = "Reel Review Digest.md"  # in settings.vault_dir (the Reels folder)
@@ -646,17 +648,25 @@ def context7(name, key):
     if not key:
         return None, "unavailable(no key)"
     h = {"Authorization": f"Bearer {key}"}
+    identity = known_tool_url(name)
+    query = identity.removeprefix("https://github.com/") if identity else name
     r = http(
         "GET",
         "https://context7.com/api/v2/libs/search",
-        params={"libraryName": name, "query": name},
+        params={"libraryName": query, "query": query},
         headers=h,
     )
     if r is None or r.status_code != 200:
         return None, f"unavailable({r.status_code if r is not None else 'net'})"
     try:
         USED.add("context7")
-        lib = r.json()["results"][0]["id"]
+        results = r.json()["results"]
+        lib = next(
+            (row["id"] for row in results if context7_matches_tool(name, row["id"])),
+            None,
+        )
+        if lib is None:
+            return None, "unavailable(identity mismatch)" if identity else "unavailable(no match)"
         d = http(
             "GET",
             "https://context7.com/api/v2/context",
@@ -818,6 +828,12 @@ def research(settings, note_text, fm, key, have=()):
                 ev["unchecked"].append(f"{u} (yt-dlp failed)")
     tool_repo, cands = {}, []  # tool -> repo name; (url, tokens) search-derived site candidates
     for name in tools[:MAX_TOOLS]:
+        identity = known_tool_url(name)
+        if identity:
+            full = identity.removeprefix("https://github.com/")
+            tool_repo[name] = full
+            repos.append(full)
+            continue
         toks = tokens(name)
         hits = sorted(
             (h for h in searx(f"{name} official site docs") if relevant(*h, name)),
