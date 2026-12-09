@@ -105,6 +105,8 @@ def _openrouter_daily_cap(response: httpx.Response) -> bool:
         reset = float(response.headers.get("x-ratelimit-reset", ""))
     except ValueError:
         return False
+    if reset > 1e12:  # OpenRouter sends epoch milliseconds
+        reset /= 1000
     return reset - time.time() > 3600
 
 

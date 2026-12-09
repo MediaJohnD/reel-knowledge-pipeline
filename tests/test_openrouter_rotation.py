@@ -236,3 +236,19 @@ def test_unreadable_body_uses_headers():
     )
     assert llm._openrouter_daily_cap(response)
     response.close()
+
+
+def test_per_minute_reset_in_milliseconds_is_not_daily_cap():
+    import time
+
+    import httpx
+
+    from reel_pipeline.llm_client import _openrouter_daily_cap
+
+    reset_ms = str(int((time.time() + 30) * 1000))
+    resp = httpx.Response(
+        429,
+        headers={"x-ratelimit-remaining": "0", "x-ratelimit-reset": reset_ms},
+        text="Rate limit exceeded: free-models-per-min",
+    )
+    assert _openrouter_daily_cap(resp) is False
