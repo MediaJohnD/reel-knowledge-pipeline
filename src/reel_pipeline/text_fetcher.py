@@ -891,13 +891,15 @@ class _Fetched:
 
 
 def _fetch_capped(
-    client: httpx.Client, url: str, limit_mb: int, *, browser: bool = False
+    client: httpx.Client, url: str, limit_mb: int, *, browser: bool = False, bot: bool = False
 ) -> _Fetched:
-    """A whole response in memory, refused past the cap. Only a 200's body is read."""
+    """A whole response in memory, refused past the cap. Only a 200's body is read.
+    bot sends the descriptive bot UA instead of the client's default."""
     if browser:
         response = _open_stream(client, url)
     else:
-        response = client.send(client.build_request("GET", url), stream=True)
+        headers = {"User-Agent": _BOT_UA} if bot else None
+        response = client.send(client.build_request("GET", url, headers=headers), stream=True)
     try:
         content = b""
         if response.status_code == 200:
@@ -1754,7 +1756,9 @@ class GenericHtmlFetcher:
         archive fallback.
         """
         try:
-            response = client.get(url, headers={"User-Agent": _BOT_UA})
+            response = _fetch_capped(
+                client, url, self.settings.text_capture.max_document_mb, bot=True
+            )
         except httpx.InvalidURL as exc:
             raise TextFetchError(f"failed to fetch Threads link {url!r}: {exc}") from exc
         except httpx.HTTPError as exc:
@@ -1773,8 +1777,15 @@ class GenericHtmlFetcher:
                 meta.setdefault(key, html_lib.unescape(attributes["content"]).strip())
         canonical = meta.get("og:url", "")
         post = _THREADS_POST_PATH_RE.match(urlparse(canonical).path or "")
-        landed = _THREADS_POST_PATH_RE.match(urlparse(str(response.url)).path or "")
-        if not (_is_threads_url(canonical) and post and landed and post[2] == landed[2]):
+        landed_url = str(response.url)
+        landed = _THREADS_POST_PATH_RE.match(urlparse(landed_url).path or "")
+        if not (
+            _is_threads_url(canonical)
+            and _is_threads_url(landed_url)
+            and post
+            and landed
+            and post.group(1, 2) == landed.group(1, 2)
+        ):
             raise TextFetchError(
                 f"Threads link {url!r} did not resolve to a post page "
                 f"(landed on {str(response.url)!r}); not rendering it, because a rendered "

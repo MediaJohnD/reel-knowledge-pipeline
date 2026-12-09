@@ -1708,3 +1708,45 @@ def test_threads_link_that_does_not_reach_a_post_fails_instead_of_guessing(tmp_p
         GenericHtmlFetcher(settings).fetch(_THREADS_SHARE, "cid-threads-home")
     with pytest.raises(TextFetchError, match="no archive fallback"):
         GenericHtmlFetcher(settings).fetch_archived(_THREADS_SHARE, "cid-threads-home", "x")
+
+
+@respx.mock
+def test_threads_redirect_off_threads_is_refused(tmp_path):
+    """A redirect to another host whose page claims a Threads og:url is not a post."""
+    settings = Settings(project_root=tmp_path)
+    respx.get(_THREADS_SHARE).mock(
+        return_value=httpx.Response(302, headers={"Location": "https://example.com/@bob/post/ABC"})
+    )
+    respx.get("https://example.com/@bob/post/ABC").mock(
+        return_value=httpx.Response(
+            200,
+            text='<html><head><meta property="og:url" '
+            'content="https://www.threads.com/@alice/post/ABC" />'
+            '<meta property="og:description" content="Invented text for alice." /></head></html>',
+        )
+    )
+
+    with pytest.raises(TextFetchError, match="did not resolve to a post page"):
+        GenericHtmlFetcher(settings).fetch(_THREADS_SHARE, "cid-threads-off")
+
+
+@respx.mock
+def test_threads_redirect_to_private_target_is_refused(tmp_path):
+    settings = Settings(project_root=tmp_path)
+    respx.get(_THREADS_SHARE).mock(
+        return_value=httpx.Response(302, headers={"Location": "http://127.0.0.1/@a/post/X"})
+    )
+
+    with pytest.raises(TextFetchError, match="private or local address"):
+        GenericHtmlFetcher(settings).fetch(_THREADS_SHARE, "cid-threads-private")
+
+
+@respx.mock
+def test_threads_post_page_is_size_capped(tmp_path):
+    settings = Settings(project_root=tmp_path, text_capture=TextCaptureConfig(max_document_mb=1))
+    respx.get(_THREADS_SHARE).mock(
+        return_value=httpx.Response(200, text=_THREADS_POST_HTML + "x" * (2 * 1024 * 1024))
+    )
+
+    with pytest.raises(TextFetchError, match="(?i)larger|too large|MB"):
+        GenericHtmlFetcher(settings).fetch(_THREADS_SHARE, "cid-threads-big")
