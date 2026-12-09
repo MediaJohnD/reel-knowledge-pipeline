@@ -91,8 +91,25 @@ _openrouter_exhausted_day: date | None = None
 _openrouter_exhausted_keys: set[str] = set()
 
 
+def _openrouter_daily_cap(response: httpx.Response) -> bool:
+    """Distinguish daily account exhaustion from short-lived 429s."""
+    try:
+        body = response.text.lower()
+    except Exception:  # noqa: BLE001 - unreadable bodies must not mask the HTTP error
+        body = ""
+    if "per-day" in body or "per day" in body:
+        return True
+    if response.headers.get("x-ratelimit-remaining") != "0":
+        return False
+    try:
+        reset = float(response.headers.get("x-ratelimit-reset", ""))
+    except ValueError:
+        return False
+    return reset - time.time() > 3600
+
+
 def _post_openrouter(settings: Settings, client: httpx.Client, *, json: dict) -> dict:
-    """Rotate only on HTTP 429, remembering exhausted keys until UTC midnight."""
+    """Rotate on 429s, remembering only daily exhaustion until UTC midnight."""
     global _openrouter_exhausted_day
     today = datetime.now(UTC).date()
     if _openrouter_exhausted_day != today:
@@ -105,6 +122,7 @@ def _post_openrouter(settings: Settings, client: httpx.Client, *, json: dict) ->
     )
     if not keys:
         settings.require_openrouter_api_key()
+    transient_key: str | None = None
     for key in keys:
         if key in _openrouter_exhausted_keys:
             continue
@@ -119,9 +137,29 @@ def _post_openrouter(settings: Settings, client: httpx.Client, *, json: dict) ->
         except httpx.HTTPStatusError as exc:
             if exc.response.status_code != 429:
                 raise
-            _openrouter_exhausted_keys.add(key)
+            if _openrouter_daily_cap(exc.response):
+                _openrouter_exhausted_keys.add(key)
+            elif transient_key is None:
+                transient_key = key
         finally:
             _retry_rate_limits.reset(token)
+    if transient_key is not None:
+        # Restore the caller's retry policy: final waterfall rungs back off,
+        # while intermediate rungs can still fail over immediately.
+        try:
+            return _post_json(
+                client,
+                _OPENROUTER_ENDPOINT,
+                headers={
+                    "Authorization": f"Bearer {transient_key}",
+                    "content-type": "application/json",
+                },
+                json=json,
+            )
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code == 429 and _openrouter_daily_cap(exc.response):
+                _openrouter_exhausted_keys.add(transient_key)
+            raise
     raise LlmCallError("OpenRouter keys exhausted for this UTC day", status_code=429)
 
 
