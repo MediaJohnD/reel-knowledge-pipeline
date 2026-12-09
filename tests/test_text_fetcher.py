@@ -1637,3 +1637,116 @@ def test_rendered_html_fetcher_scopes_subprocess_capable_policy_then_restores(
         assert isinstance(asyncio.get_event_loop_policy(), asyncio.WindowsSelectorEventLoopPolicy)
     finally:
         asyncio.set_event_loop_policy(original)
+
+
+_THREADS_SHARE = "https://www.threads.com/share/BAlGKGAfEz"
+_THREADS_POST = "https://www.threads.com/@digitalthinkersai/post/Ddl9B25oGDw"
+_THREADS_POST_HTML = (
+    "<html><head><title>Threads</title>"
+    '<meta property="og:url" '
+    'content="https://www.threads.com/&#064;digitalthinkersai/post/Ddl9B25oGDw" />'
+    '<meta property="og:description" content="Xiaomi just put a free 9B agentic model on '
+    'Hugging Face.&#10;&#10;MiMo-V2.6-Distill-Qwen-9B hits 44.6 on SWE Pro." />'
+    "</head><body><div>Related threads</div><p>Lawmakers drop the NDAA provision...</p>"
+    "</body></html>"
+)
+
+
+def _threads_share_route(req):
+    # Threads only redirects a share link for a non-browser UA; a browser gets a shell.
+    if req.headers["User-Agent"].startswith("reel-pipeline/"):
+        return httpx.Response(302, headers={"Location": _THREADS_POST + "?xmt=abc&slof=1"})
+    return httpx.Response(200, text="<html><head><title>Threads</title></head></html>")
+
+
+@respx.mock
+def test_threads_share_link_reads_the_post_page_never_the_render(tmp_path, monkeypatch):
+    """Regression (2026-12-09, content_id 8cc5117c9a1a2787): a Threads share link got the
+    browser-UA app shell, the render fallback read a page full of "Related threads", and
+    the note for a Xiaomi model post came out about the NDAA."""
+    settings = _settings_with_render_fallback(tmp_path, enabled=True)
+    respx.get(_THREADS_SHARE).mock(side_effect=_threads_share_route)
+    respx.get(url__startswith=_THREADS_POST).mock(
+        return_value=httpx.Response(200, text=_THREADS_POST_HTML)
+    )
+
+    def _no_render(self, url, content_id):
+        raise AssertionError("a Threads link must never be rendered")
+
+    monkeypatch.setattr(RenderedHtmlFetcher, "fetch", _no_render)
+
+    result = DispatchingTextFetcher(settings).fetch(_THREADS_SHARE, "cid-threads")
+
+    assert result.backend == "threads-post"
+    assert result.text.startswith("Xiaomi just put a free 9B agentic model")
+    assert "MiMo-V2.6-Distill-Qwen-9B" in result.text
+    assert "@digitalthinkersai" in result.text
+    assert "NDAA" not in result.text
+
+
+@respx.mock
+def test_threads_link_that_does_not_reach_a_post_fails_instead_of_guessing(tmp_path, monkeypatch):
+    settings = _settings_with_render_fallback(tmp_path, enabled=True)
+    respx.get(_THREADS_SHARE).mock(
+        return_value=httpx.Response(302, headers={"Location": "https://www.threads.com/"})
+    )
+    respx.get("https://www.threads.com/").mock(
+        return_value=httpx.Response(
+            200,
+            text='<html><head><meta property="og:url" content="https://www.threads.com/" />'
+            '<meta property="og:description" content="Join Threads to share ideas, ask '
+            'questions, post random thoughts and more." /></head></html>',
+        )
+    )
+
+    def _no_render(self, url, content_id):
+        raise AssertionError("a Threads link must never be rendered")
+
+    monkeypatch.setattr(RenderedHtmlFetcher, "fetch", _no_render)
+
+    with pytest.raises(TextFetchError, match="did not resolve to a post page"):
+        GenericHtmlFetcher(settings).fetch(_THREADS_SHARE, "cid-threads-home")
+    with pytest.raises(TextFetchError, match="no archive fallback"):
+        GenericHtmlFetcher(settings).fetch_archived(_THREADS_SHARE, "cid-threads-home", "x")
+
+
+@respx.mock
+def test_threads_redirect_off_threads_is_refused(tmp_path):
+    """A redirect to another host whose page claims a Threads og:url is not a post."""
+    settings = Settings(project_root=tmp_path)
+    respx.get(_THREADS_SHARE).mock(
+        return_value=httpx.Response(302, headers={"Location": "https://example.com/@bob/post/ABC"})
+    )
+    respx.get("https://example.com/@bob/post/ABC").mock(
+        return_value=httpx.Response(
+            200,
+            text='<html><head><meta property="og:url" '
+            'content="https://www.threads.com/@alice/post/ABC" />'
+            '<meta property="og:description" content="Invented text for alice." /></head></html>',
+        )
+    )
+
+    with pytest.raises(TextFetchError, match="did not resolve to a post page"):
+        GenericHtmlFetcher(settings).fetch(_THREADS_SHARE, "cid-threads-off")
+
+
+@respx.mock
+def test_threads_redirect_to_private_target_is_refused(tmp_path):
+    settings = Settings(project_root=tmp_path)
+    respx.get(_THREADS_SHARE).mock(
+        return_value=httpx.Response(302, headers={"Location": "http://127.0.0.1/@a/post/X"})
+    )
+
+    with pytest.raises(TextFetchError, match="private or local address"):
+        GenericHtmlFetcher(settings).fetch(_THREADS_SHARE, "cid-threads-private")
+
+
+@respx.mock
+def test_threads_post_page_is_size_capped(tmp_path):
+    settings = Settings(project_root=tmp_path, text_capture=TextCaptureConfig(max_document_mb=1))
+    respx.get(_THREADS_SHARE).mock(
+        return_value=httpx.Response(200, text=_THREADS_POST_HTML + "x" * (2 * 1024 * 1024))
+    )
+
+    with pytest.raises(TextFetchError, match="(?i)larger|too large|MB"):
+        GenericHtmlFetcher(settings).fetch(_THREADS_SHARE, "cid-threads-big")
