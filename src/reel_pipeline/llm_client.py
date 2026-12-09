@@ -46,6 +46,7 @@ import json
 import mimetypes
 import time
 from contextvars import ContextVar
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -83,6 +84,45 @@ _last_call_at: dict[str, float] = {}
 # than spend 35 seconds making three identical, rate-limited requests. The
 # final rung retains the short in-place retry for the single-provider case.
 _retry_rate_limits: ContextVar[bool] = ContextVar("retry_rate_limits", default=True)
+
+
+# Shared by text and vision; a daily free allowance belongs to an account.
+_openrouter_exhausted_day: date | None = None
+_openrouter_exhausted_keys: set[str] = set()
+
+
+def _post_openrouter(settings: Settings, client: httpx.Client, *, json: dict) -> dict:
+    """Rotate only on HTTP 429, remembering exhausted keys until UTC midnight."""
+    global _openrouter_exhausted_day
+    today = datetime.now(UTC).date()
+    if _openrouter_exhausted_day != today:
+        _openrouter_exhausted_keys.clear()
+        _openrouter_exhausted_day = today
+    keys = list(
+        dict.fromkeys(
+            key for key in [settings.openrouter_api_key, *settings.openrouter_api_keys] if key
+        )
+    )
+    if not keys:
+        settings.require_openrouter_api_key()
+    for key in keys:
+        if key in _openrouter_exhausted_keys:
+            continue
+        token = _retry_rate_limits.set(False)
+        try:
+            return _post_json(
+                client,
+                _OPENROUTER_ENDPOINT,
+                headers={"Authorization": f"Bearer {key}", "content-type": "application/json"},
+                json=json,
+            )
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code != 429:
+                raise
+            _openrouter_exhausted_keys.add(key)
+        finally:
+            _retry_rate_limits.reset(token)
+    raise LlmCallError("OpenRouter keys exhausted for this UTC day", status_code=429)
 
 
 def _seconds_to_wait(min_interval: float, elapsed_since_last_call: float | None) -> float:
@@ -587,6 +627,7 @@ def _call_hosted_openai_style(
     max_tokens: int,
     json_mode: bool,
     client: httpx.Client | None,
+    openrouter_settings: Settings | None = None,
 ) -> str:
     """Shared body for hosted OpenAI-compatible chat APIs with a Bearer key."""
     owned_client = client or httpx.Client(timeout=120.0)
@@ -599,14 +640,18 @@ def _call_hosted_openai_style(
     if json_mode:
         body["response_format"] = {"type": "json_object"}
     try:
-        payload = _post_json(
-            owned_client,
-            endpoint,
-            headers={
-                "Authorization": f"Bearer {api_key}",
-                "content-type": "application/json",
-            },
-            json=body,
+        payload = (
+            _post_openrouter(openrouter_settings, owned_client, json=body)
+            if openrouter_settings
+            else _post_json(
+                owned_client,
+                endpoint,
+                headers={
+                    "Authorization": f"Bearer {api_key}",
+                    "content-type": "application/json",
+                },
+                json=body,
+            )
         )
     except httpx.HTTPError as exc:
         raise LlmCallError(
@@ -646,6 +691,7 @@ def _call_openrouter(
         max_tokens=max_tokens,
         json_mode=json_mode,
         client=client,
+        openrouter_settings=settings,
     )
 
 
@@ -787,7 +833,7 @@ def _call_openrouter_vision(
     openrouter.ai/models/<id> for "Input modalities" before adding one here.
     """
     combined_prompt = f"{static_prefix}\n\n{prompt}" if static_prefix else prompt
-    api_key = settings.require_openrouter_api_key()
+    settings.require_openrouter_api_key()
     content: list[dict] = [{"type": "text", "text": combined_prompt}]
     for path in image_paths:
         media_type = mimetypes.guess_type(path.name)[0] or _DEFAULT_IMAGE_MEDIA_TYPE
@@ -800,13 +846,9 @@ def _call_openrouter_vision(
     owned_client = client or httpx.Client(timeout=180.0)
     owns_client = client is None
     try:
-        payload = _post_json(
+        payload = _post_openrouter(
+            settings,
             owned_client,
-            _OPENROUTER_ENDPOINT,
-            headers={
-                "Authorization": f"Bearer {api_key}",
-                "content-type": "application/json",
-            },
             json={
                 "model": model,
                 "max_tokens": max_tokens,

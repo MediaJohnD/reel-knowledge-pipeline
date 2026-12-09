@@ -321,6 +321,7 @@ class Settings(BaseModel):
     groq_api_key: str | None = None
     gemini_api_key: str | None = None
     openrouter_api_key: str | None = None
+    openrouter_api_keys: list[str] = Field(default_factory=list, repr=False)
     mistral_api_key: str | None = None
     nvidia_api_key: str | None = None
 
@@ -431,12 +432,14 @@ class Settings(BaseModel):
         return self.gemini_api_key
 
     def require_openrouter_api_key(self) -> str:
-        if not self.openrouter_api_key:
+        if self.openrouter_api_key:
+            return self.openrouter_api_key
+        if not self.openrouter_api_keys:
             raise MissingLlmCredentialError(
                 "OPENROUTER_API_KEY is not set. Set it in your environment or .env "
                 "before running enrichment or skill generation with llm.provider: openrouter."
             )
-        return self.openrouter_api_key
+        return self.openrouter_api_keys[0]
 
     def require_mistral_api_key(self) -> str:
         if not self.mistral_api_key:
@@ -566,6 +569,13 @@ def load_settings(
         groq_api_key=env.get("GROQ_API_KEY") or None,
         gemini_api_key=env.get("GEMINI_API_KEY") or None,
         openrouter_api_key=env.get("OPENROUTER_API_KEY") or None,
+        openrouter_api_keys=list(
+            dict.fromkeys(
+                key
+                for name in ("OPENROUTER_API_KEY", "OPENROUTER_API_KEY_2", "OPENROUTER_API_KEY_3")
+                if (key := env.get(name))
+            )
+        ),
         mistral_api_key=env.get("MISTRAL_API_KEY") or None,
         nvidia_api_key=env.get("NVIDIA_API_KEY") or None,
         instagram_cookies_file=env.get("REEL_INSTAGRAM_COOKIES_FILE") or None,
