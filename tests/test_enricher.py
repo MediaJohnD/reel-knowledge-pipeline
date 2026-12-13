@@ -59,17 +59,17 @@ def test_enrich_uses_transcript_prompt_for_media_content(tmp_path):
     def capture(request):
         import json
 
-        captured["prompt"] = json.loads(request.content)["prompt"]
+        captured["prompt"] = json.loads(request.content)["messages"][0]["content"]
         return httpx.Response(
             200,
             json={
-                "response": '{"title": "T", "summary": "S", "tags": [], '
+                "message": {"content": '{"title": "T", "summary": "S", "tags": [], '
                 '"tools_mentioned": [], "key_takeaways": [], "high_signal": false, '
                 '"skill_candidate_reason": null}'
-            },
+            }},
         )
 
-    respx.post("http://localhost:11434/api/generate").mock(side_effect=capture)
+    respx.post("http://localhost:11434/api/chat").mock(side_effect=capture)
 
     transcript = TranscriptResult(
         content_id="cid1", text="spoken words here", content_kind="media", backend="fake"
@@ -110,17 +110,17 @@ def test_enrich_uses_text_capture_prompt_for_text_content(tmp_path):
     def capture(request):
         import json
 
-        captured["prompt"] = json.loads(request.content)["prompt"]
+        captured["prompt"] = json.loads(request.content)["messages"][0]["content"]
         return httpx.Response(
             200,
             json={
-                "response": '{"title": "T", "summary": "S", "tags": [], '
+                "message": {"content": '{"title": "T", "summary": "S", "tags": [], '
                 '"tools_mentioned": [], "key_takeaways": [], "high_signal": false, '
                 '"skill_candidate_reason": null}'
-            },
+            }},
         )
 
-    respx.post("http://localhost:11434/api/generate").mock(side_effect=capture)
+    respx.post("http://localhost:11434/api/chat").mock(side_effect=capture)
 
     transcript = TranscriptResult(
         content_id="cid2", text="# repo\n\nA CLI tool.", content_kind="text", backend="github-api"

@@ -39,8 +39,8 @@ def test_describe_calls_ollama_vision_and_returns_transcript(tmp_path):
     image_path.write_bytes(b"fake-jpg-bytes")
 
     with respx.mock:
-        respx.post("http://localhost:11434/api/generate").mock(
-            return_value=httpx.Response(200, json={"response": "A screenshot of a tweet about AI."})
+        respx.post("http://localhost:11434/api/chat").mock(
+            return_value=httpx.Response(200, json={"message": {"content": "A screenshot of a tweet about AI."}})
         )
         result = LlmImageDescriber(settings).describe([image_path], "cid1")
 
@@ -65,8 +65,8 @@ def test_describe_uses_image_description_provider_override_when_text_provider_la
     image_path.write_bytes(b"fake-jpg-bytes")
 
     with respx.mock:
-        respx.post("http://localhost:11434/api/generate").mock(
-            return_value=httpx.Response(200, json={"response": "described via ollama override"})
+        respx.post("http://localhost:11434/api/chat").mock(
+            return_value=httpx.Response(200, json={"message": {"content": "described via ollama override"}})
         )
         result = LlmImageDescriber(settings).describe([image_path], "cid-override")
 
@@ -147,7 +147,7 @@ def test_describe_raises_clear_error_on_failure(tmp_path):
     image_path.write_bytes(b"fake-jpg-bytes")
 
     with respx.mock:
-        respx.post("http://localhost:11434/api/generate").mock(
+        respx.post("http://localhost:11434/api/chat").mock(
             return_value=httpx.Response(500, json={"error": "model not found"})
         )
         with pytest.raises(ImageDescriptionError):
@@ -193,8 +193,8 @@ def test_describe_rejects_refusal_instead_of_writing_a_note(tmp_path, refusal):
     image_path.write_bytes(b"fake-jpg-bytes")
 
     with respx.mock:
-        respx.post("http://localhost:11434/api/generate").mock(
-            return_value=httpx.Response(200, json={"response": refusal})
+        respx.post("http://localhost:11434/api/chat").mock(
+            return_value=httpx.Response(200, json={"message": {"content": refusal}})
         )
         # ImageDescriptionError propagates out of WorkerPipeline.process_item's
         # per-item try/except, which appends the URL to needs-attention.txt - see
@@ -217,8 +217,8 @@ def test_describe_keeps_genuine_description_that_mentions_images(tmp_path):
     )
 
     with respx.mock:
-        respx.post("http://localhost:11434/api/generate").mock(
-            return_value=httpx.Response(200, json={"response": description})
+        respx.post("http://localhost:11434/api/chat").mock(
+            return_value=httpx.Response(200, json={"message": {"content": description}})
         )
         result = LlmImageDescriber(settings).describe([image_path], "cid-genuine")
 
@@ -241,8 +241,8 @@ def test_describe_keeps_genuine_description_that_mentions_sharing_or_providing(t
     )
 
     with respx.mock:
-        respx.post("http://localhost:11434/api/generate").mock(
-            return_value=httpx.Response(200, json={"response": description})
+        respx.post("http://localhost:11434/api/chat").mock(
+            return_value=httpx.Response(200, json={"message": {"content": description}})
         )
         result = LlmImageDescriber(settings).describe([image_path], "cid-genuine-2")
 
@@ -261,14 +261,14 @@ def test_describe_handles_multiple_carousel_images(tmp_path):
         paths.append(p)
 
     with respx.mock:
-        route = respx.post("http://localhost:11434/api/generate").mock(
-            return_value=httpx.Response(200, json={"response": "carousel description"})
+        route = respx.post("http://localhost:11434/api/chat").mock(
+            return_value=httpx.Response(200, json={"message": {"content": "carousel description"}})
         )
         result = LlmImageDescriber(settings).describe(paths, "cid3")
 
     assert result.text == "carousel description"
     sent_payload = json.loads(route.calls[0].request.content)
-    assert len(sent_payload["images"]) == 3
+    assert len(sent_payload["messages"][0]["images"]) == 3
     # thinking models otherwise burn num_predict on hidden reasoning and return ""
     assert sent_payload["think"] is False
 
@@ -298,20 +298,20 @@ def test_describe_splits_a_carousel_that_exceeds_the_per_call_image_cap(tmp_path
     paths = _carousel(tmp_path, 7)
 
     with respx.mock:
-        route = respx.post("http://localhost:11434/api/generate").mock(
+        route = respx.post("http://localhost:11434/api/chat").mock(
             side_effect=[
-                httpx.Response(200, json={"response": "first three"}),
-                httpx.Response(200, json={"response": "second three"}),
-                httpx.Response(200, json={"response": "last one"}),
+                httpx.Response(200, json={"message": {"content": "first three"}}),
+                httpx.Response(200, json={"message": {"content": "second three"}}),
+                httpx.Response(200, json={"message": {"content": "last one"}}),
             ]
         )
         result = LlmImageDescriber(settings).describe(paths, "cid-big")
 
     assert route.call_count == 3
-    batch_sizes = [len(json.loads(c.request.content)["images"]) for c in route.calls]
+    batch_sizes = [len(json.loads(c.request.content)["messages"][0]["images"]) for c in route.calls]
     assert batch_sizes == [3, 3, 1]
     # Every image is sent exactly once, in the post's original order.
-    sent = [img for c in route.calls for img in json.loads(c.request.content)["images"]]
+    sent = [img for c in route.calls for img in json.loads(c.request.content)["messages"][0]["images"]]
     assert len(sent) == 7
     assert len(set(sent)) == 7
     for text in ("first three", "second three", "last one"):
@@ -331,13 +331,13 @@ def test_describe_sends_a_carousel_at_the_cap_as_one_unlabelled_call(tmp_path):
     paths = _carousel(tmp_path, 3)
 
     with respx.mock:
-        route = respx.post("http://localhost:11434/api/generate").mock(
-            return_value=httpx.Response(200, json={"response": "one whole carousel"})
+        route = respx.post("http://localhost:11434/api/chat").mock(
+            return_value=httpx.Response(200, json={"message": {"content": "one whole carousel"}})
         )
         result = LlmImageDescriber(settings).describe(paths, "cid-cap")
 
     assert route.call_count == 1
-    assert len(json.loads(route.calls[0].request.content)["images"]) == 3
+    assert len(json.loads(route.calls[0].request.content)["messages"][0]["images"]) == 3
     assert result.text == "one whole carousel"
 
 
@@ -354,12 +354,12 @@ def test_describe_rejects_a_refusal_returned_by_a_later_batch(tmp_path):
     paths = _carousel(tmp_path, 4)
 
     with respx.mock:
-        respx.post("http://localhost:11434/api/generate").mock(
+        respx.post("http://localhost:11434/api/chat").mock(
             side_effect=[
-                httpx.Response(200, json={"response": "a genuine description"}),
+                httpx.Response(200, json={"message": {"content": "a genuine description"}}),
                 httpx.Response(
                     200,
-                    json={"response": "I cannot view the images you have attached."},
+                    json={"message": {"content": "I cannot view the images you have attached."}},
                 ),
             ]
         )
@@ -397,14 +397,14 @@ def test_describe_re_encodes_webp_before_sending_it_to_the_vision_model(tmp_path
     monkeypatch.setattr(subprocess, "run", fake_run)
 
     with respx.mock:
-        route = respx.post("http://localhost:11434/api/generate").mock(
-            return_value=httpx.Response(200, json={"response": "a real description"})
+        route = respx.post("http://localhost:11434/api/chat").mock(
+            return_value=httpx.Response(200, json={"message": {"content": "a real description"}})
         )
         result = LlmImageDescriber(settings).describe([webp], "cid-webp")
 
     assert len(ffmpeg_calls) == 1
     assert str(webp) in ffmpeg_calls[0]
-    sent = base64.b64decode(json.loads(route.calls[0].request.content)["images"][0])
+    sent = base64.b64decode(json.loads(route.calls[0].request.content)["messages"][0]["images"][0])
     assert sent.startswith(b"\x89PNG"), "the model must receive PNG, not the original WebP"
     assert b"WEBP" not in sent
     assert result.text == "a real description"
@@ -427,12 +427,12 @@ def test_describe_does_not_re_encode_a_format_the_model_already_reads(tmp_path, 
     monkeypatch.setattr(subprocess, "run", fail_run)
 
     with respx.mock:
-        route = respx.post("http://localhost:11434/api/generate").mock(
-            return_value=httpx.Response(200, json={"response": "a real description"})
+        route = respx.post("http://localhost:11434/api/chat").mock(
+            return_value=httpx.Response(200, json={"message": {"content": "a real description"}})
         )
         LlmImageDescriber(settings).describe([jpg], "cid-jpg")
 
-    sent = base64.b64decode(json.loads(route.calls[0].request.content)["images"][0])
+    sent = base64.b64decode(json.loads(route.calls[0].request.content)["messages"][0]["images"][0])
     assert sent == jpg.read_bytes()
 
 
@@ -455,8 +455,8 @@ def test_describe_reports_a_failed_webp_re_encode_instead_of_sending_it_anyway(
     monkeypatch.setattr(subprocess, "run", failing_run)
 
     with respx.mock:
-        route = respx.post("http://localhost:11434/api/generate").mock(
-            return_value=httpx.Response(200, json={"response": "unreachable"})
+        route = respx.post("http://localhost:11434/api/chat").mock(
+            return_value=httpx.Response(200, json={"message": {"content": "unreachable"}})
         )
         with pytest.raises(ImageDescriptionError, match="webp"):
             LlmImageDescriber(settings).describe([webp], "cid-webp-fail")
@@ -480,8 +480,8 @@ def test_describe_re_encodes_the_wider_image_types(tmp_path, monkeypatch, suffix
         tmp_path, llm=LlmConfig(provider="ollama", ollama_host="http://localhost:11434")
     )
     with respx.mock:
-        respx.post("http://localhost:11434/api/generate").mock(
-            return_value=httpx.Response(200, json={"response": "a real description"})
+        respx.post("http://localhost:11434/api/chat").mock(
+            return_value=httpx.Response(200, json={"message": {"content": "a real description"}})
         )
         LlmImageDescriber(settings).describe([source], "cid-wider")
 

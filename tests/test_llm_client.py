@@ -30,8 +30,8 @@ def test_call_llm_dispatches_to_ollama(tmp_path):
     )
 
     with respx.mock:
-        respx.post("http://localhost:11434/api/generate").mock(
-            return_value=httpx.Response(200, json={"response": "hello from ollama"})
+        respx.post("http://localhost:11434/api/chat").mock(
+            return_value=httpx.Response(200, json={"message": {"content": "hello from ollama"}})
         )
         result = call_llm(settings, "prompt text", model="qwen2.5:14b", max_tokens=100)
 
@@ -45,7 +45,7 @@ def test_call_llm_ollama_raises_clear_error_on_failure(tmp_path):
     )
 
     with respx.mock:
-        respx.post("http://localhost:11434/api/generate").mock(
+        respx.post("http://localhost:11434/api/chat").mock(
             return_value=httpx.Response(500, json={"error": "model not found"})
         )
         with pytest.raises(LlmCallError, match="Ollama"):
@@ -361,8 +361,8 @@ def test_call_llm_throttles_consecutive_calls_to_same_provider(tmp_path):
     )
 
     with respx.mock:
-        respx.post("http://localhost:11434/api/generate").mock(
-            return_value=httpx.Response(200, json={"response": "ok"})
+        respx.post("http://localhost:11434/api/chat").mock(
+            return_value=httpx.Response(200, json={"message": {"content": "ok"}})
         )
         start = time.monotonic()
         call_llm(settings, "first", model="m", max_tokens=10)
@@ -509,7 +509,7 @@ def test_non_http_failures_have_no_status_and_are_not_account_level(tmp_path):
     )
 
     with respx.mock:
-        respx.post("http://localhost:11434/api/generate").mock(
+        respx.post("http://localhost:11434/api/chat").mock(
             side_effect=httpx.ConnectError("connection refused")
         )
         with pytest.raises(LlmCallError) as excinfo:
@@ -536,7 +536,7 @@ def test_http_error_message_includes_the_provider_response_body(tmp_path):
     image.write_bytes(b"fake-jpg-bytes")
 
     with respx.mock:
-        respx.post("http://localhost:11434/api/generate").mock(
+        respx.post("http://localhost:11434/api/chat").mock(
             return_value=httpx.Response(
                 400,
                 json={
@@ -767,8 +767,8 @@ def test_describe_images_waterfall_falls_through(tmp_path):
         respx.post(
             "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent"
         ).mock(return_value=httpx.Response(429, json={"error": "rate limited"}))
-        respx.post("http://localhost:11434/api/generate").mock(
-            return_value=httpx.Response(200, json={"response": "a photo of a cat"})
+        respx.post("http://localhost:11434/api/chat").mock(
+            return_value=httpx.Response(200, json={"message": {"content": "a photo of a cat"}})
         )
         result = describe_images(
             settings, "describe this", [image_path], model="ignored", max_tokens=100
@@ -813,8 +813,8 @@ def test_local_only_ignores_the_cloud_waterfall_and_calls_ollama(tmp_path):
     )
 
     with respx.mock(assert_all_mocked=True) as mock:
-        route = mock.post("http://localhost:11434/api/generate").mock(
-            return_value=httpx.Response(200, json={"response": "local"})
+        route = mock.post("http://localhost:11434/api/chat").mock(
+            return_value=httpx.Response(200, json={"message": {"content": "local"}})
         )
         result = call_llm(
             settings, "p", model="openai/gpt-oss-120b", max_tokens=10, local_only=True
@@ -834,8 +834,8 @@ def test_ollama_sends_num_ctx_only_when_configured(tmp_path, num_ctx, expected):
         ),
     )
     with respx.mock(assert_all_mocked=True) as mock:
-        route = mock.post("http://localhost:11434/api/generate").mock(
-            return_value=httpx.Response(200, json={"response": "ok"})
+        route = mock.post("http://localhost:11434/api/chat").mock(
+            return_value=httpx.Response(200, json={"message": {"content": "ok"}})
         )
         call_llm(settings, "p", model="qwen2.5:7b-64k", max_tokens=10)
 
@@ -962,8 +962,8 @@ def test_ollama_text_call_sends_think_only_when_configured(tmp_path, think, expe
     )
 
     with respx.mock:
-        route = respx.post(f"{settings.llm.ollama_host}/api/generate").mock(
-            return_value=httpx.Response(200, json={"response": "ok"})
+        route = respx.post(f"{settings.llm.ollama_host}/api/chat").mock(
+            return_value=httpx.Response(200, json={"message": {"content": "ok"}})
         )
         assert call_llm(settings, "prompt", model="ignored", max_tokens=10) == "ok"
 

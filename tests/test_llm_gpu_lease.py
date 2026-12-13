@@ -28,7 +28,7 @@ def recording_client(sent):
         sent.append(request.url.host)
         if request.url.host == "api.groq.com":
             return httpx.Response(500, json={"error": "down"})
-        return httpx.Response(200, json={"response": "ok"})
+        return httpx.Response(200, json={"message": {"content": "ok"}})
 
     return httpx.Client(transport=httpx.MockTransport(handler))
 

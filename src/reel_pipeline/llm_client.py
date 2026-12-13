@@ -515,10 +515,10 @@ def _call_ollama(
     try:
         payload = _post_json(
             owned_client,
-            f"{settings.llm.ollama_host}/api/generate",
+            f"{settings.llm.ollama_host}/api/chat",
             json={
                 "model": model,
-                "prompt": prompt,
+                "messages": [{"role": "user", "content": prompt}],
                 "stream": False,
                 "options": options,
                 **think,
@@ -534,7 +534,9 @@ def _call_ollama(
         if owns_client:
             owned_client.close()
 
-    text = payload.get("response", "")
+    # /api/chat applies the model's chat template on Ollama and Lemonade alike;
+    # Lemonade's /api/generate does not (2026-12-13).
+    text = (payload.get("message") or {}).get("content", "")
     if not text:
         raise LlmCallError(f"Ollama response had no text content: {payload!r}")
     return text
@@ -1265,11 +1267,16 @@ def _call_ollama_vision(
     try:
         payload = _post_json(
             owned_client,
-            f"{settings.llm.ollama_host}/api/generate",
+            f"{settings.llm.ollama_host}/api/chat",
             json={
                 "model": model,
-                "prompt": combined_prompt,
-                "images": [_encode_image_b64(path) for path in image_paths],
+                "messages": [
+                    {
+                        "role": "user",
+                        "content": combined_prompt,
+                        "images": [_encode_image_b64(path) for path in image_paths],
+                    }
+                ],
                 "stream": False,
                 # Thinking models (gemma4) otherwise spend the whole num_predict
                 # budget on hidden reasoning and return an empty response -
@@ -1289,7 +1296,9 @@ def _call_ollama_vision(
         if owns_client:
             owned_client.close()
 
-    text = payload.get("response", "")
+    # /api/chat applies the model's chat template on Ollama and Lemonade alike;
+    # Lemonade's /api/generate does not (2026-12-13).
+    text = (payload.get("message") or {}).get("content", "")
     if not text:
         raise LlmCallError(f"Ollama vision response had no text content: {payload!r}")
     return text
