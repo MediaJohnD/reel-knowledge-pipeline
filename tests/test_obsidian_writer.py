@@ -29,6 +29,17 @@ def make_item(content_id="abc123", title="How To Build A Thing") -> ContentItem:
     )
 
 
+def test_read_frontmatter_tolerates_unquoted_colon_in_report_title(tmp_path):
+    from reel_pipeline.obsidian_writer import read_frontmatter
+
+    note = tmp_path / "weekly-report.md"
+    original = "---\ntitle: Weekly reel report: what to use this week\n---\nReport body\n"
+    note.write_text(original, encoding="utf-8")
+
+    assert read_frontmatter(note) is None
+    assert note.read_text(encoding="utf-8") == original
+
+
 def test_note_frontmatter_strips_auth_tokens_from_source_url(tmp_path):
     """The vault is git-committed and pushed nightly, so a share/auth token in
     source_url leaves the machine - a real ManyChat JWT did."""

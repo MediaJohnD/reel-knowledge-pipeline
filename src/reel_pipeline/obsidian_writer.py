@@ -48,7 +48,13 @@ def read_frontmatter(path: Path) -> dict | None:
     end = text.find("\n---\n", 4)
     if end == -1:
         return None
-    frontmatter = yaml.safe_load(text[4:end])
+    try:
+        frontmatter = yaml.safe_load(text[4:end])
+    except yaml.YAMLError:
+        # Handwritten reports may contain invalid YAML (e.g. an unquoted
+        # colon in a title). Treat these as unparseable, as promised above,
+        # rather than aborting the nightly scan of otherwise valid notes.
+        return None
     return frontmatter if isinstance(frontmatter, dict) else None
 
 
