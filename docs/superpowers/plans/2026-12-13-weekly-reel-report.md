@@ -48,7 +48,7 @@ Scheduler.
 ### Task 3: Schedule
 
 - [ ] Register Windows task `Reel Weekly Report`: Monday 06:30, `wscript.exe` with
-      `C:\Users\media\bin\run-hidden.vbs` (shared launcher outside the repo) and `run-weekly.bat`, start when available.
+      `%USERPROFILE%\bin\run-hidden.vbs` (shared launcher outside the repo) and `run-weekly.bat`, start when available.
 - [ ] Run it once; `LastTaskResult` is 0 and today's files exist.
 - [ ] Create scheduled task `reel-weekly-report-send`: Monday 07:30. The owner sets its folder to
       one that allows Gmail.
