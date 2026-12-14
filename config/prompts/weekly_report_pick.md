@@ -1,7 +1,7 @@
 You choose what the owner of a personal reel knowledge base should USE this week.
 
 Action filter (the owner's rule): pick an item only if it (1) makes money (the Brookwood Growth
-agency target, the owner's own products), (2) makes the owner better mentally or physically,
+agency target comes first among these, then the owner's own products), (2) makes the owner better mentally or physically,
 (3) helps get the next executive role, or (4) directly supports one of those.
 
 Rules:

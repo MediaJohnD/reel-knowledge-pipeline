@@ -282,9 +282,10 @@ def by_area(cands):
     """Areas take turns, so the candidate cap can never cut a whole area."""
     queues = {}
     for r in cands:
-        queues.setdefault(areas_of(r)[0], []).append(r)
+        for name in areas_of(r):
+            queues.setdefault(name, []).append(r)
     turns = itertools.zip_longest(*queues.values())
-    return [r for turn in turns for r in turn if r is not None]
+    return list({r["id"]: r for turn in turns for r in turn if r is not None}.values())
 
 
 def pack(cands):
@@ -721,6 +722,8 @@ def test():
     many = [row(str(i), "2026-12-12", "try-now", "n") for i in range(MAX_CANDIDATES)]
     many.append(row("late", "2026-12-01", "career", "n"))
     assert by_area(many)[1]["id"] == "late"
+    second = row("s", "2026-12-01", "method", "n") | {"businesses": "X, Z"}
+    assert by_area([*many, second]).index(second) < 3 and len(by_area([second])) == 1
     loose = row("u", "2026-12-12", "method", "n") | {"businesses": ""}
     assert where(loose, "Sales") == "Sales" and where(talk, "Sales") == "Career"
     assert TICKED.findall("- [x] act - [t](u) (`0ab1`)\n- [ ] no (`ff`)") == ["0ab1"]
