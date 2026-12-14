@@ -26,7 +26,7 @@ HOSTS = re.compile(
 
 
 def clean(u):
-    u = u.rstrip(".,;:!*_")
+    u = u.rstrip(".,;:!*")
     if "youtube.com/watch" in u:
         m = re.search(r"[?&]v=([\w-]{6,})", u)
         return f"https://www.youtube.com/watch?v={m.group(1)}" if m else ""

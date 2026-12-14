@@ -57,9 +57,7 @@ QUEUEABLE = re.compile(
     re.I,
 )
 # a judge's wording never becomes a command to run
-COMMAND = re.compile(
-    r"\b(?:curl|wget|irm|iwr|iex|npx|pip3? install|npm i(?:nstall)?|winget)\b", re.I
-)
+COMMAND = re.compile(r"\b(?:curl|wget|irm|iwr|iex|npx|install\w*|clone|download\w*|winget)\b", re.I)
 EXE = [] if os.name != "nt" else [GIT_BASH]
 
 
@@ -102,15 +100,18 @@ def scan_machines():
 
 
 def link_key(url):
-    for pat in (
-        r"instagram\.com/(?:reels?|p|tv)/([\w-]+)",
-        r"(?:watch\?v=|youtu\.be/|shorts/)([\w-]{6,})",
-        r"github\.com/([\w.-]+/[\w.-]+)",
+    """-> (the part of a link that identifies it, whether its case matters)."""
+    for pat, exact in (
+        (r"instagram\.com/(?:reels?|p|tv)/([\w-]+)", True),
+        (r"(?:watch\?v=|youtu\.be/|shorts/)([\w-]{6,})", True),
+        (r"github\.com/([\w.-]+/[\w.-]+)", False),
+        (r"facebook\.com/share/(?:[rv]/)?([\w-]+)", True),
     ):
         m = re.search(pat, url, re.I)
         if m:
-            return m.group(1).removesuffix(".git").lower()
-    return re.sub(r"^https?://(www\.)?", "", url).lower()
+            key = m.group(1).removesuffix(".git")
+            return (key, True) if exact else (key.lower(), False)
+    return re.sub(r"^https?://(www\.)?", "", url).lower(), False
 
 
 def read(path):
@@ -126,7 +127,8 @@ def missed_links(scans, captured_text):
     found = {}
     for s in scans:
         for url in s.get("links", {}):
-            if not url.endswith("/feed/foryou") and link_key(url) not in text:
+            key, exact = link_key(url)
+            if not url.endswith("/feed/foryou") and key not in (captured_text if exact else text):
                 found.setdefault(url, set()).add(s.get("host", "?"))
     return {u: sorted(h) for u, h in sorted(found.items())}
 
@@ -213,14 +215,15 @@ def parse_picks(text, valid):
     for p in picks:
         if not isinstance(p, dict) or not isinstance(p.get("id"), str):
             continue
-        action = str(p.get("action", ""))
-        if p["id"] in valid and p["id"] not in seen:
+        action = p.get("action")
+        if p["id"] in valid and p["id"] not in seen and isinstance(action, str) and action.strip():
             if PIPE.search(action) or COMMAND.search(action):
                 continue
             seen.add(p["id"])
             words = {k: plain(p.get(k, "")) for k in ("action", "why", "where")}
             out.append(words | {"id": p["id"]})
-    return out[:MAX_PICKS]
+    # a ballot with entries but no usable one is a failed judge, not a quiet week
+    return None if picks and not out else out[:MAX_PICKS]
 
 
 def pack(cands):
@@ -334,7 +337,7 @@ def build_spec(rows, cands, picks, rung, repos, missed, failed, metric, prev_met
         for p in picks
     ]
     delta = "" if prev_metric is None else f" (last report {prev_metric:.1f}%)"
-    takeaways = [f"{i}. {p['action']}" for i, p in enumerate(picks, 1)]
+    takeaways = [p["action"] for p in picks]
     takeaways.append(f"Reels from the last 30 days used in a working note: {metric:.1f}%{delta}.")
     if missed:
         takeaways.append(f"{len(missed)} links you pasted to agents never reached the pipeline.")
@@ -345,8 +348,7 @@ def build_spec(rows, cands, picks, rung, repos, missed, failed, metric, prev_met
     detail = [f"Candidates considered: {len(cands)}. Judged by {rung or 'nobody'}."]
     if dropped:
         detail.append("Screened out: " + ", ".join(f"{n} {k}" for k, n in dropped.items()) + ".")
-    listed = [(u, h) for u, h in missed.items() if QUEUEABLE.match(u)][:25]
-    detail += [f"Missed link: {u} ({', '.join(h)})" for u, h in listed]
+    detail += [f"Missed link: {u} ({', '.join(h)})" for u, h in list(missed.items())[:25]]
     return {
         "title": "Reel Weekly",
         "state": "ACTION" if picks else "OK" if rung else "FAILED",
@@ -367,7 +369,7 @@ def build_spec(rows, cands, picks, rung, repos, missed, failed, metric, prev_met
                 + (f", {i['stars']} stars" if i["stars"] is not None else "")
                 + (f", already on {', '.join(i['installed'])}" if i["installed"] else ""),
             }
-            for name, i in list(repos.items())[:8]
+            for name, i in repos.items()
         ],
         "detail": detail,
         "source": "vault note 20-Resources/Reels/Reel Weekly Report",
@@ -434,9 +436,23 @@ def is_public(url):
         return False
 
 
+def public_repos(repos, limit=8):
+    """The best-ranked repos GitHub shows anonymously: a private name is never listed."""
+    out = {}
+    for name, info in repos.items():
+        if len(out) < limit and is_public(f"https://github.com/{name}"):
+            out[name] = info
+    return out
+
+
+def shareable(missed):
+    """Missed links safe to queue and to list: exact share shapes, public repos only."""
+    return {u: h for u, h in missed.items() if QUEUEABLE.match(u) and is_public(u)}
+
+
 def queue_missed(missed, day):
     """Register pasted links the pipeline never saw, through the queue's own lock."""
-    urls = [u for u in missed if QUEUEABLE.match(u) and is_public(u)]
+    urls = list(missed)
     if not urls:
         return
     from reel_pipeline.config import load_settings
@@ -460,7 +476,8 @@ def main(argv):
     now = datetime.now(UTC)
     day = now.astimezone().date().isoformat()
     ready = STATE / "ready.json"  # the sender mails only what this file names, dated today
-    if "--pack" not in argv:
+    dry = "--no-llm" in argv  # prints what it would do and writes nothing
+    if "--pack" not in argv and not dry:
         ready.unlink(missing_ok=True)
     scans, failed = ([], []) if "--no-scan" in argv else scan_machines()
     rows = review_rows(read(REVIEW))
@@ -479,8 +496,8 @@ def main(argv):
     captured = read(DATA / "inbox" / "state.json") + read(DATA / "inbox" / "queue.txt")
     captured += read(DATA / "review" / "comment_queue.json")
     captured += "".join(read(p) for p in reels.rglob("*.md") if p != NOTE)
-    missed = missed_links(scans, captured)
-    if "--queue-missed" in argv:
+    missed = shareable(missed_links(scans, captured))
+    if "--queue-missed" in argv and not dry:
         queue_missed(missed, day)
     month = (now - timedelta(days=30)).date().isoformat()
     recent = [r for r in rows if r["date"] >= month]
@@ -488,11 +505,14 @@ def main(argv):
     history = STATE / "history.jsonl"
     past = [json.loads(x) for x in read(history).splitlines() if x.strip()]
     prev = next((h["metric"] for h in reversed(past) if h.get("date") != day), None)
-    picks, rung = ([], "none (--no-llm)") if "--no-llm" in argv else pick(cands)
-    repos = new_repos(rows, scans, now)
+    picks, rung = ([], "none (--no-llm)") if dry else pick(cands)
+    repos = public_repos(new_repos(rows, scans, now))
     spec = build_spec(rows, cands, picks, rung, repos, missed, failed, metric, prev, dropped)
     if queued := queued_this_week(now):
         spec["takeaways"].append(f"{queued} pasted links were queued for capture this week.")
+    if dry:
+        print(json.dumps(spec, ensure_ascii=False, indent=1))
+        return
     STATE.mkdir(parents=True, exist_ok=True)
     spec_path = STATE / "spec.json"
     spec_path.write_text(json.dumps(spec, ensure_ascii=False, indent=1), encoding="utf-8")
@@ -545,15 +565,18 @@ def test():
     assert parse_picks(reply, {"a"}) == [{"action": "do it", "why": "w", "where": "y", "id": "a"}]
     assert parse_picks("no json", {"a"}) is None and parse_picks('{"picks":1}', {"a"}) is None
     assert parse_picks('{"picks":[]}', {"a"}) == []
-    assert parse_picks('{"picks":[{"id":["a"]},{"id":"a","action":"run npx x"}]}', {"a"}) == []
+    assert parse_picks('{"picks":[{"id":["a"]},{"id":"a","action":"run npx x"}]}', {"a"}) is None
     assert plain("see ![x](https://e.vil/p.png) `now`") == "see x ( now"
+    assert parse_picks('{"picks":[{"id":"zz","action":"x"}]}', {"a"}) is None
+    assert parse_picks('{"picks":[{"id":"a","action":"Install the tool"}]}', {"a"}) is None
     assert not QUEUEABLE.match("https://github.com/MediaJohnD/private")
     assert not QUEUEABLE.match("https://github.com/o/r/blob/main/secret-token.txt")
     scans = [
         {"host": "H1", "links": {"https://github.com/o/Seen": 1, "https://youtu.be/abcdefgh": 1}},
         {"host": "H2", "links": {"https://youtu.be/abcdefgh": 1}},
     ]
-    assert missed_links(scans, "github.com/o/seen") == {"https://youtu.be/abcdefgh": ["H1", "H2"]}
+    assert link_key("https://youtu.be/AbC_def_")[0] == "AbC_def_"
+    assert missed_links(scans, "GitHub.com/o/seen") == {"https://youtu.be/abcdefgh": ["H1", "H2"]}
     assert REPO.findall("(https://github.com/a/b.git) https://github.com/c/d/tree/x") == [
         "a/b",
         "c/d",
