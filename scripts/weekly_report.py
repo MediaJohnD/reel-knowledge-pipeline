@@ -24,6 +24,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 import weekly_email
+import yaml
 from loop_digest import DONE, FREE_LLM, GIT_BASH, OUT, REVIEW, VAULT, review_rows
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -476,7 +477,7 @@ def build_spec(rows, cands, picks, rung, repos, missed, failed, metric, prev_met
 def vault_note(spec, day):
     lines = [
         "---",
-        f"summary: Weekly reel report for {day}: what to use this week, new repos, missed links.",
+        f'summary: "Weekly reel report for {day}: what to use this week, new repos, missed links."',
         "---",
         "# Reel Weekly Report",
         "",
@@ -743,6 +744,7 @@ def test():
     one = [{"id": "a", "action": "act <b>", "why": "w", "where": "y", "judges": ["x", "z"]}]
     pasted = {"https://youtu.be/zz": ["H"]}
     spec = build_spec(rows, got, one, "r", {}, pasted, [], 2, None, {})
+    assert yaml.safe_load(vault_note(spec, "d").split("---")[1])["summary"]
     assert "- [ ] act <b> (w)" in vault_note(spec, "d") and "youtu.be" not in vault_note(spec, "d")
     spec["picks"][0]["url"] = "javascript:alert(1)"
     page = weekly_email.html(spec, "d")
