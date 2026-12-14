@@ -426,14 +426,16 @@ def auto_queue(url):
 
 
 def is_public(url):
-    """False for a repo GitHub will not show anonymously: its name never goes further."""
-    m = re.search(r"github\.com/([\w.-]+/[\w.-]+)$", url, re.I)
-    if not m:
+    """False for a repo or video that cannot be seen anonymously: it goes no further."""
+    repo = re.search(r"github\.com/([\w.-]+/[\w.-]+)$", url, re.I)
+    if repo:
+        check = f"https://api.github.com/repos/{repo.group(1)}"
+    elif re.search(r"youtu\.?be", url, re.I):
+        check = f"https://www.youtube.com/oembed?format=json&url={quote(url, safe='')}"
+    else:
         return True
-    req = urllib.request.Request(
-        f"https://api.github.com/repos/{m.group(1)}", headers={"User-Agent": "reel-weekly"}
-    )
     try:
+        req = urllib.request.Request(check, headers={"User-Agent": "reel-weekly"})
         with urllib.request.urlopen(req, timeout=15):
             return True
     except (OSError, ValueError):  # a non-ASCII name raises ValueError
