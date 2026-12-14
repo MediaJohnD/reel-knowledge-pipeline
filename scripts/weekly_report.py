@@ -2,8 +2,8 @@
 
 Scans the three machines (scripts/machine_scan.py), joins that with the review digest and the
 repo vetting, asks two judges (the free cascade and Codex, read-only) to pick at most 5 actions,
-ranks by agreement, and renders an email with
-~/.claude/scripts/report-email.py. It never sends mail: this project denies the Gmail connector
+ranks by agreement, and renders an email
+(scripts/weekly_email.py). It never sends mail: this project denies the Gmail connector
 on purpose (it reads untrusted web content), so a separate task sends the rendered files.
 
 Usage: python scripts/weekly_report.py [--no-llm] [--no-scan] [--queue-missed] [--pack FILE]
@@ -22,6 +22,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from urllib.parse import quote
 
+import weekly_email
 from loop_digest import DONE, FREE_LLM, GIT_BASH, OUT, REVIEW, VAULT, review_rows
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -30,7 +31,7 @@ DATA = Path(os.getenv("REEL_DATA_DIR") or ROOT / "data")
 STATE = HOME / ".claude" / "state" / "reel-weekly"
 PROMPT = ROOT / "config" / "prompts" / "weekly_report_pick.md"
 SCANNER = ROOT / "scripts" / "machine_scan.py"
-RENDERER = HOME / ".claude" / "scripts" / "report-email.py"
+OUTBOX = HOME / ".claude" / "logs" / "report-email" / "reel-weekly"
 NOTE = VAULT / "20-Resources" / "Reels" / "Reel Weekly Report.md"
 REMOTES = ("ibuytower", "jdg-tuf1")
 ACTIONABLE = ("try-now", "method", "comment-for-link")
@@ -43,7 +44,7 @@ MAX_PICKS = 5
 # local-model speed and quantization news goes to the model bench, not to the owner's week
 BENCH = re.compile(
     r"gguf|quanti[sz]|tok(?:ens)?/s|tokens per second|\bvram\b|llama\.cpp|exllama|\bvllm\b"
-    r"|\bmlx\b|\bi?q[2-8]_|\blocal (?:llm|model)",
+    r"|\bmlx\b|\bi?q[2-8]_|\blocal (?:llm|model|inference)|\bgpu\b|\blocally\b",
     re.I,
 )
 # never suggest piping a downloaded script into a shell
@@ -56,8 +57,12 @@ QUEUEABLE = re.compile(
     r"|facebook\.com/share/(?:[rv]/)?[\w-]+)$",
     re.I,
 )
-# a judge's wording never becomes a command to run
-COMMAND = re.compile(r"\b(?:curl|wget|irm|iwr|iex|npx|install\w*|clone|winget)\b", re.I)
+# a judge's wording never becomes a command or a download to run
+COMMAND = re.compile(
+    r"\b(?:curl|wget|irm|iwr|iex|npx|install\w*|clone|winget)\b|\.(?:bat|cmd|exe|msi|ps1|sh)\b"
+    r"|\bdownload\b.*\brun\b",
+    re.I,
+)
 EXE = [] if os.name != "nt" else [GIT_BASH]
 
 
@@ -178,6 +183,13 @@ def screen(cands, steps):
         else:
             keep.append(r)
     return keep, dropped
+
+
+def source_url(note):
+    """The public post a reel note came from; an obsidian:// link would be stripped by mail."""
+    body = read(VAULT / "20-Resources" / "Reels" / f"{note}.md")
+    m = re.search(r"^source_url:\s*['\"]?(https?://[^\s'\"<>]+)", body, re.M)
+    return m.group(1) if m else ""
 
 
 def candidates(rows, done, used, decided, now):
@@ -325,41 +337,37 @@ def obsidian(note):
 
 def build_spec(rows, cands, picks, rung, repos, missed, failed, metric, prev_metric, dropped):
     by_id = {r["id"]: r for r in rows}
-    table = [
-        [
-            {"text": plain(by_id[p["id"]]["title"]), "url": obsidian(by_id[p["id"]]["note"])},
-            p["action"],
-            p["why"],
-            p["where"],
-            "both" if len(p.get("judges", [])) > 1 else "".join(p.get("judges", [])),
-        ]
+    cards = [
+        {
+            "id": p["id"],
+            "title": plain(by_id[p["id"]]["title"]),
+            "note_url": obsidian(by_id[p["id"]]["note"]),
+            "url": source_url(by_id[p["id"]]["note"]),
+            "action": p["action"],
+            "why": p["why"],
+            "where": p["where"],
+            "agreed": "both" if len(p.get("judges", [])) > 1 else "".join(p.get("judges", [])),
+        }
         for p in picks
     ]
     delta = "" if prev_metric is None else f" (last report {prev_metric:.1f}%)"
-    takeaways = [p["action"] for p in picks]
-    takeaways.append(f"Reels from the last 30 days used in a working note: {metric:.1f}%{delta}.")
-    if missed:
-        takeaways.append(f"{len(missed)} links you pasted to agents never reached the pipeline.")
+    numbers = [f"Reels from the last 30 days used in a working note: {metric:.1f}%{delta}."]
     if dropped.get("bench"):
-        takeaways.append(f"{dropped['bench']} local-model items left to the model bench.")
+        numbers.append(f"{dropped['bench']} local-model items left to the model bench.")
     if failed:
-        takeaways.append("Not scanned this run: " + ", ".join(failed) + ".")
+        numbers.append("Not scanned this run: " + ", ".join(failed) + ".")
     detail = [f"Candidates considered: {len(cands)}. Judged by {rung or 'nobody'}."]
     if dropped:
         detail.append("Screened out: " + ", ".join(f"{n} {k}" for k, n in dropped.items()) + ".")
-    detail += [f"Missed link: {u} ({', '.join(h)})" for u, h in list(missed.items())[:25]]
     return {
-        "title": "Reel Weekly",
         "state": "ACTION" if picks else "OK" if rung else "FAILED",
         "headline": "No picks: neither judge gave a usable answer."
         if not rung
         else f"Quiet week: only {len(picks)} worth your time."
         if len(picks) < 3
         else f"{len(picks)} things to use this week.",
-        "summary": f"{len(picks)} to use" if picks else "",
-        "takeaways": takeaways,
-        "table": {"columns": ["Reel", "Do this", "Why", "Where", "Agreed"], "rows": table},
-        "ids": [p["id"] for p in picks],
+        "picks": cards,
+        "numbers": numbers,
         "links": [
             {
                 "label": name,
@@ -370,8 +378,8 @@ def build_spec(rows, cands, picks, rung, repos, missed, failed, metric, prev_met
             }
             for name, i in repos.items()
         ],
+        "pasted": list(missed.items())[:25],
         "detail": detail,
-        "source": "vault note 20-Resources/Reels/Reel Weekly Report",
     }
 
 
@@ -384,17 +392,17 @@ def vault_note(spec, day):
         "",
         f"Written {day} by `weekly_report.py`. {spec['headline']}",
         "",
-        "## Takeaways",
+        "## Numbers",
         "",
-        *[f"- {t}" for t in spec["takeaways"]],
+        *[f"- {n}" for n in spec["numbers"]],
         "",
         "## Actions",
         "",
         "Tick a box when done or not wanted: it is never suggested again.",
         "",
         *[
-            f"- [ ] {row[1]} ({row[2]}) - [{row[0]['text']}]({row[0]['url']}) (`{i}`)"
-            for i, row in zip(spec["ids"], spec["table"]["rows"], strict=True)
+            f"- [ ] {p['action']} ({p['why']}) - [{p['title']}]({p['note_url']}) (`{p['id']}`)"
+            for p in spec["picks"]
         ],
         "",
         "## Repos from this week",
@@ -403,6 +411,7 @@ def vault_note(spec, day):
         "",
         "## Detail",
         "",
+        # pasted links go to the owner's email only: the vault is synced and keeps history
         *[f"- {d}" for d in spec["detail"]],
         "",
     ]
@@ -514,7 +523,7 @@ def main(argv):
     repos = public_repos(new_repos(rows, scans, now))
     spec = build_spec(rows, cands, picks, rung, repos, missed, failed, metric, prev, dropped)
     if queued := queued_this_week(now):
-        spec["takeaways"].append(f"{queued} pasted links were queued for capture this week.")
+        spec["numbers"].append(f"{queued} pasted links were queued for capture this week.")
     if dry:
         print(json.dumps(spec, ensure_ascii=False, indent=1))
         return
@@ -525,17 +534,11 @@ def main(argv):
     with history.open("a", encoding="utf-8") as f:
         f.write(json.dumps({"date": day, "metric": metric, "picks": [p["id"] for p in picks]}))
         f.write("\n")
-    code, out, err = run(
-        [sys.executable, "-I", str(RENDERER), "--spec", str(spec_path), "--slug", "reel-weekly"],
-        120,
-    )
-    print(out or err)
-    if code or not rung:
+    paths = weekly_email.write(spec, day, OUTBOX)
+    print(json.dumps({"state": spec["state"], "paths": paths}))
+    if not rung:
         sys.exit(1)
-    ready.write_text(
-        json.dumps({"date": day} | json.loads(out.strip().splitlines()[-1])["paths"]),
-        encoding="utf-8",
-    )
+    ready.write_text(json.dumps({"date": day} | paths), encoding="utf-8")
 
 
 def test():
@@ -575,6 +578,9 @@ def test():
     assert parse_picks('{"picks":[{"id":"zz","action":"x"}]}', {"a"}) is None
     assert parse_picks('{"picks":[{"id":"a","action":"Install the tool"}]}', {"a"}) is None
     assert parse_picks('{"picks":[{"id":"a","action":"https://e.vil"}]}', {"a"}) is None
+    strata = '{"picks":[{"id":"a","action":"Download Strata .bat, run it to set up inference"}]}'
+    assert parse_picks(strata, {"a"}) is None
+    assert unusable(row("s", "d", "try-now", "Run Claude Code Locally on a 12 GB GPU"), "")
     assert auto_queue("https://github.com/o/r")
     assert not auto_queue("https://youtu.be/abcdefgh")
     assert not auto_queue("https://www.instagram.com/p/x")
@@ -600,22 +606,18 @@ def test():
     assert [p["id"] for p in both] == ["b", "a", "c"] and both[0]["judges"] == ["Codex", "Free"]
     assert TICKED.findall("- [x] act - [t](u) (`0ab1`)\n- [ ] no (`ff`)") == ["0ab1"]
     assert QUEUEABLE.match("https://github.com/o/r") and not QUEUEABLE.match("https://a.com/x")
-    assert build_spec(rows, got, [], "r", {}, {}, [], 2.0, 1.0, {})["state"] == "OK"
+    quiet = build_spec(rows, got, [], "r", {}, {}, [], 2.0, 1.0, {})
+    assert quiet["state"] == "OK" and "quiet week" in weekly_email.subject(quiet, "d")
     spec = build_spec(rows, got, [], "", {}, {}, ["jdg-tuf1"], 2.0, 1.0, {})
-    assert spec["state"] == "FAILED" and "Not scanned this run: jdg-tuf1." in spec["takeaways"]
-    spec = build_spec(
-        rows,
-        got,
-        [{"id": "a", "action": "act", "why": "w", "where": "y"}],
-        "r",
-        {},
-        {},
-        [],
-        2,
-        None,
-        {},
-    )
-    assert spec["table"]["rows"][0][1] == "act" and "- [ ] act (w)" in vault_note(spec, "d")
+    assert spec["state"] == "FAILED" and "Not scanned this run: jdg-tuf1." in spec["numbers"]
+    one = [{"id": "a", "action": "act <b>", "why": "w", "where": "y", "judges": ["x", "z"]}]
+    pasted = {"https://youtu.be/zz": ["H"]}
+    spec = build_spec(rows, got, one, "r", {}, pasted, [], 2, None, {})
+    assert "- [ ] act <b> (w)" in vault_note(spec, "d") and "youtu.be" not in vault_note(spec, "d")
+    spec["picks"][0]["url"] = "javascript:alert(1)"
+    page = weekly_email.html(spec, "d")
+    assert "act &lt;b&gt;" in page and "javascript:" not in page and "youtu.be/zz" in page
+    assert "Both judges" in page and "act <b>" in weekly_email.text(spec, "d")
     print("ok")
 
 
