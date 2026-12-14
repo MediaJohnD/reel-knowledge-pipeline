@@ -177,7 +177,7 @@ def note_info(note):
 
 def unusable(r, step, about=""):
     """Why a reel is not worth a slot in the owner's week, or None."""
-    if BENCH.search(f"{r['title']} {step} {about}"):
+    if BENCH.search(f"{r['title']} {step}") or len(BENCH.findall(about)) > 1:
         return "bench"
     if PIPE.search(step):
         return "pipe"
@@ -251,12 +251,12 @@ def parse_picks(text, valid):
     return None if picks and not out else out[:MAX_BALLOT]
 
 
-def area(r):
-    """The part of the owner's life a review row lands in, never taken from a model."""
+def areas_of(r):
+    """The parts of the owner's life a review row lands in, never taken from a model."""
     if r["verdict"] in OWN_AREAS:
-        return OWN_AREAS[r["verdict"]]
-    first = r["businesses"].split(",")[0].strip()
-    return first if first.strip("-") else "General"
+        return [OWN_AREAS[r["verdict"]]]
+    names = [b.strip() for b in r["businesses"].split(",")]
+    return [b for b in names if b.strip("-")] or ["General"]
 
 
 def summary(note):
@@ -275,7 +275,7 @@ def by_area(cands):
     """Areas take turns, so the candidate cap can never cut a whole area."""
     queues = {}
     for r in cands:
-        queues.setdefault(area(r), []).append(r)
+        queues.setdefault(areas_of(r)[0], []).append(r)
     turns = itertools.zip_longest(*queues.values())
     return [r for turn in turns for r in turn if r is not None]
 
@@ -291,7 +291,7 @@ def pack(cands):
                     "date": r["date"],
                     "title": r["title"],
                     "verdict": r["verdict"],
-                    "area": area(r),
+                    "area": ", ".join(areas_of(r)),
                     "businesses": r["businesses"],
                     "first_step": step[:240],
                 },
@@ -338,7 +338,7 @@ def spread(ranked, areas):
     """Best pick of every area first, then the rest, at most PER_AREA from one area."""
     used, first, rest = {}, [], []
     for p in ranked:
-        a = areas[p["id"]]
+        a = min(areas[p["id"]], key=lambda name: used.get(name, 0))
         used[a] = used.get(a, 0) + 1
         if used[a] <= PER_AREA:
             (first if used[a] == 1 else rest).append(p)
@@ -354,7 +354,7 @@ def pick(cands):
     text, rung = ask_free(prompt)
     free = parse_picks(text, valid)
     judges = [name for name, got in (("Codex", codex), (rung, free)) if got is not None]
-    areas = {r["id"]: area(r) for r in cands}
+    areas = {r["id"]: areas_of(r) for r in cands}
     return spread(merge({"Codex": codex, "Free": free}), areas), " and ".join(judges)
 
 
@@ -378,7 +378,7 @@ def new_repos(rows, scans, now):
             for repo in note_info(r["note"])[1]:
                 v = grades.get(repo, {})
                 names = projects.setdefault(repo, {})
-                names[area(r) if r["verdict"] in OWN_AREAS else mine] = None
+                names[", ".join(areas_of(r))] = None
                 out[repo] = {
                     "grade": v.get("grade", "not vetted"),
                     "stars": v.get("stars"),
@@ -405,7 +405,7 @@ def build_spec(rows, cands, picks, rung, repos, missed, failed, metric, prev_met
             "url": source_url(by_id[p["id"]]["note"]),
             "action": p["action"],
             "why": p["why"],
-            "where": area(by_id[p["id"]]),
+            "where": ", ".join(areas_of(by_id[p["id"]])),
             "agreed": "both" if len(p.get("judges", [])) > 1 else "".join(p.get("judges", [])),
         }
         for p in picks
@@ -683,18 +683,21 @@ def test():
     assert [p["id"] for p in both] == ["b", "a", "c"] and both[0]["judges"] == ["Codex", "Free"]
     ranked = merge({"Codex": [{"id": str(i)} for i in range(8)]})
     areas = dict(zip("01234567", ["B"] * 5 + ["Career", "Personal", "B"], strict=True))
-    got_ids = [p["id"] for p in spread(ranked, areas)]
+    got_ids = [p["id"] for p in spread(ranked, {k: [v] for k, v in areas.items()})]
     assert got_ids == ["0", "1", "5", "6"], got_ids
     mixed = {"0": "B", "1": "A", "2": "B", "3": "B", "4": "C", "5": "A"}
-    kept = spread(merge({"Codex": [{"id": i} for i in mixed]}), mixed)
+    kept = spread(merge({"Codex": [{"id": i} for i in mixed]}), {k: [v] for k, v in mixed.items()})
+    two = {"0": ["A"], "1": ["A"], "2": ["A", "B"]}
+    assert len(spread(merge({"Codex": [{"id": i} for i in two]}), two)) == 3
     assert [p["id"] for p in kept] == ["0", "1", "2", "4", "5"]
-    assert area(row("p", "2026-12-12", "personal", "n")) == "Personal"
-    assert area(row("q", "2026-12-12", "method", "n") | {"businesses": ""}) == "General"
+    assert areas_of(row("p", "2026-12-12", "personal", "n")) == ["Personal"]
+    assert areas_of(row("q", "2026-12-12", "method", "n") | {"businesses": ""}) == ["General"]
     many = [row(str(i), "2026-12-12", "try-now", "n") for i in range(MAX_CANDIDATES)]
     many.append(row("late", "2026-12-01", "career", "n"))
     assert by_area(many)[1]["id"] == "late"
     quant = row("z", "2026-12-12", "personal", "calm")
     assert unusable(quant, "None", "A new GGUF quantization") == "bench"
+    assert unusable(quant, "None", "Captions reels. A GPU is optional.") is None
     assert TICKED.findall("- [x] act - [t](u) (`0ab1`)\n- [ ] no (`ff`)") == ["0ab1"]
     assert QUEUEABLE.match("https://github.com/o/r") and not QUEUEABLE.match("https://a.com/x")
     quiet = build_spec(rows, got, [], "r", {}, {}, [], 2.0, 1.0, {})
