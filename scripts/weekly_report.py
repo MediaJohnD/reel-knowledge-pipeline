@@ -260,6 +260,12 @@ def areas_of(r):
     return [b for b in names if b.strip("-")] or ["General"]
 
 
+def where(r, said):
+    """The card's label: the row's own areas, or the judge's words for an untagged reel."""
+    areas = areas_of(r)
+    return said if areas == ["General"] and said else ", ".join(areas)
+
+
 def summary(note):
     body = read(VAULT / "20-Resources" / "Reels" / f"{note}.md")
     m = re.search(r"^## Summary\s*\n(.+)$", body, re.M)
@@ -422,7 +428,7 @@ def build_spec(rows, cands, picks, rung, repos, missed, failed, metric, prev_met
             "url": source_url(by_id[p["id"]]["note"]),
             "action": p["action"],
             "why": p["why"],
-            "where": ", ".join(areas_of(by_id[p["id"]])),
+            "where": where(by_id[p["id"]], p["where"]),
             "agreed": "both" if len(p.get("judges", [])) > 1 else "".join(p.get("judges", [])),
         }
         for p in picks
@@ -715,6 +721,8 @@ def test():
     many = [row(str(i), "2026-12-12", "try-now", "n") for i in range(MAX_CANDIDATES)]
     many.append(row("late", "2026-12-01", "career", "n"))
     assert by_area(many)[1]["id"] == "late"
+    loose = row("u", "2026-12-12", "method", "n") | {"businesses": ""}
+    assert where(loose, "Sales") == "Sales" and where(talk, "Sales") == "Career"
     assert TICKED.findall("- [x] act - [t](u) (`0ab1`)\n- [ ] no (`ff`)") == ["0ab1"]
     assert QUEUEABLE.match("https://github.com/o/r") and not QUEUEABLE.match("https://a.com/x")
     quiet = build_spec(rows, got, [], "r", {}, {}, [], 2.0, 1.0, {})
