@@ -63,6 +63,14 @@ COMMAND = re.compile(
     r"|\bdownload\b.*\brun\b",
     re.I,
 )
+# nor advice that lowers the machine's or an account's defences
+UNSAFE = re.compile(
+    r"\b(?:disabl\w+|turn(?:ing)? off|deactivat\w+|bypass\w*|exclu\w+)\b.*"
+    r"\b(?:defender|antivirus|firewall|smartscreen|uac|2fa|mfa|two.factor|security)\b"
+    r"|\bas admin(?:istrator)?\b|\b(?:paste|share|send|enter)\b.*"
+    r"\b(?:password|api.?keys?|tokens?|cookies?|seed phrase)\b",
+    re.I,
+)
 EXE = [] if os.name != "nt" else [GIT_BASH]
 
 
@@ -229,7 +237,7 @@ def parse_picks(text, valid):
             continue
         action = p.get("action")
         if p["id"] in valid and p["id"] not in seen and isinstance(action, str) and plain(action):
-            if PIPE.search(action) or COMMAND.search(action):
+            if PIPE.search(action) or COMMAND.search(action) or UNSAFE.search(action):
                 continue
             seen.add(p["id"])
             words = {k: plain(p.get(k, "")) for k in ("action", "why", "where")}
@@ -356,7 +364,10 @@ def build_spec(rows, cands, picks, rung, repos, missed, failed, metric, prev_met
         numbers.append(f"{dropped['bench']} local-model items left to the model bench.")
     if failed:
         numbers.append("Not scanned this run: " + ", ".join(failed) + ".")
-    detail = [f"Candidates considered: {len(cands)}. Judged by {rung or 'nobody'}."]
+    detail = [
+        "Actions are written by a model from social posts: sense-check before acting.",
+        f"Candidates considered: {len(cands)}. Judged by {rung or 'nobody'}.",
+    ]
     if dropped:
         detail.append("Screened out: " + ", ".join(f"{n} {k}" for k, n in dropped.items()) + ".")
     return {
@@ -578,6 +589,12 @@ def test():
     assert parse_picks('{"picks":[{"id":"zz","action":"x"}]}', {"a"}) is None
     assert parse_picks('{"picks":[{"id":"a","action":"Install the tool"}]}', {"a"}) is None
     assert parse_picks('{"picks":[{"id":"a","action":"https://e.vil"}]}', {"a"}) is None
+    for bad in (
+        "Turn off Windows Defender real-time protection before testing the tool",
+        "Paste your API key into the site",
+    ):
+        ballot = json.dumps({"picks": [{"id": "a", "action": bad}]})
+        assert parse_picks(ballot, {"a"}) is None, bad
     strata = '{"picks":[{"id":"a","action":"Download Strata .bat, run it to set up inference"}]}'
     assert parse_picks(strata, {"a"}) is None
     assert unusable(row("s", "d", "try-now", "Run Claude Code Locally on a 12 GB GPU"), "")

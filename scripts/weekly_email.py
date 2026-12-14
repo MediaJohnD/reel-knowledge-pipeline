@@ -142,6 +142,7 @@ def html(spec, day):
         rows = [
             _p(f"{_link(x['url'], x['label'])} &middot; {escape(x['why'])}", extra="margin:0 0 8px")
             for x in spec["links"]
+            if web(x["url"])
         ]
         body += [_h2("Repos from this week's reels"), _card("".join(rows))]
     if spec["pasted"]:
