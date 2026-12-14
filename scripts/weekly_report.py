@@ -461,7 +461,7 @@ def build_spec(rows, cands, picks, rung, repos, missed, failed, metric, prev_met
                 "url": f"https://github.com/{name}",
                 "why": f"vetting: {i['grade']}"
                 + (f", {i['stars']} stars" if i["stars"] is not None else "")
-                + (f", for {i['for']}" if i.get("for") else "")
+                + (f", from a reel tagged {i['for']}" if i.get("for") else "")
                 + (f", already on {', '.join(i['installed'])}" if i["installed"] else ""),
             }
             for name, i in repos.items()
