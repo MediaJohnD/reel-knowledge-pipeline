@@ -421,21 +421,20 @@ def closed_ids():
 
 
 def auto_queue(url):
-    """False for login-walled posts: capturing one uses the owner's session, so he decides."""
-    return not re.search(r"(?:instagram|facebook)\.com/", url, re.I)
+    """Only repos are queued unasked. A video or post can be unlisted or login-walled, and
+    capturing it sends its transcript to a model, so the owner decides."""
+    return bool(re.match(r"https://(?:www\.)?github\.com/", url, re.I))
 
 
 def is_public(url):
-    """False for a repo or video that cannot be seen anonymously: it goes no further."""
+    """False for a repo GitHub will not show anonymously: its name goes no further."""
     repo = re.search(r"github\.com/([\w.-]+/[\w.-]+)$", url, re.I)
-    if repo:
-        check = f"https://api.github.com/repos/{repo.group(1)}"
-    elif re.search(r"youtu\.?be", url, re.I):
-        check = f"https://www.youtube.com/oembed?format=json&url={quote(url, safe='')}"
-    else:
+    if not repo:
         return True
     try:
-        req = urllib.request.Request(check, headers={"User-Agent": "reel-weekly"})
+        req = urllib.request.Request(
+            f"https://api.github.com/repos/{repo.group(1)}", headers={"User-Agent": "reel-weekly"}
+        )
         with urllib.request.urlopen(req, timeout=15):
             return True
     except (OSError, ValueError):  # a non-ASCII name raises ValueError
@@ -576,7 +575,8 @@ def test():
     assert parse_picks('{"picks":[{"id":"zz","action":"x"}]}', {"a"}) is None
     assert parse_picks('{"picks":[{"id":"a","action":"Install the tool"}]}', {"a"}) is None
     assert parse_picks('{"picks":[{"id":"a","action":"https://e.vil"}]}', {"a"}) is None
-    assert auto_queue("https://youtu.be/abcdefgh")
+    assert auto_queue("https://github.com/o/r")
+    assert not auto_queue("https://youtu.be/abcdefgh")
     assert not auto_queue("https://www.instagram.com/p/x")
     assert not is_public("https://github.com/o/r\u00e9")
     assert not QUEUEABLE.match("https://github.com/MediaJohnD/private")
