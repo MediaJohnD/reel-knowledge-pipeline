@@ -42,6 +42,8 @@ OWN_AREAS = {"career": "Career", "personal": "Personal"}
 WORKING = ("11-Projects", "12-Areas", "20-Resources/growth-briefs", "20-Resources/Decisions")
 NOT_WORK = re.compile(r"audit|triage|vetting|digest|index|hub|deep read|report", re.I)
 REPO = re.compile(r"github\.com/([\w.-]+/[\w.-]+?)(?:\.git)?(?=[/)\]\s>\"'#?,:]|$)", re.I)
+# repos the owner removed or turned down: never listed again
+RULED_OUT_REPOS = {"dietrichgebert/ponytail"}
 MAX_CANDIDATES = 100
 MAX_PICKS = 5
 MAX_BALLOT = 12  # a judge ranks more than the report shows, so areas can be spread
@@ -399,10 +401,10 @@ def new_repos(rows, scans, now):
         mine = r["businesses"].strip("- ")
         tied = mine or r["verdict"] in OWN_AREAS
         if tied and r["date"] >= week and r["verdict"] != "skip" and not BENCH.search(r["title"]):
-            for repo in note_info(r["note"])[1]:
+            for repo in [x for x in note_info(r["note"])[1] if x not in RULED_OUT_REPOS]:
                 v = grades.get(repo, {})
                 names = projects.setdefault(repo, {})
-                names[", ".join(areas_of(r))] = None
+                names.update(dict.fromkeys(areas_of(r)))
                 out[repo] = {
                     "grade": v.get("grade", "not vetted"),
                     "stars": v.get("stars"),
@@ -726,6 +728,12 @@ def test():
     assert by_area([*many, second]).index(second) < 3 and len(by_area([second])) == 1
     loose = row("u", "2026-12-12", "method", "n") | {"businesses": ""}
     assert where(loose, "Sales") == "Sales" and where(talk, "Sales") == "Career"
+    real = note_info
+    globals()["note_info"] = lambda _: ("", ["o/r", *RULED_OUT_REPOS])
+    tagged = [row("t", "2026-12-12", "method", "n") | {"businesses": b} for b in ("A, B", "B")]
+    listed = new_repos(tagged, [], datetime(2026, 12, 13, tzinfo=UTC))
+    globals()["note_info"] = real
+    assert list(listed) == ["o/r"] and listed["o/r"]["for"] == "A, B", listed
     assert TICKED.findall("- [x] act - [t](u) (`0ab1`)\n- [ ] no (`ff`)") == ["0ab1"]
     assert QUEUEABLE.match("https://github.com/o/r") and not QUEUEABLE.match("https://a.com/x")
     quiet = build_spec(rows, got, [], "r", {}, {}, [], 2.0, 1.0, {})
