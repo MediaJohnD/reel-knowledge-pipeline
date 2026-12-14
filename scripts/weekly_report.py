@@ -451,13 +451,27 @@ def new_repos(rows, scans, now):
     )
 
 
+def description(name):
+    """What the repo says it does, so a use is not guessed from the reel that named it."""
+    try:
+        req = urllib.request.Request(
+            f"https://api.github.com/repos/{name}", headers={"User-Agent": "reel-weekly"}
+        )
+        with urllib.request.urlopen(req, timeout=15) as r:
+            return plain(json.load(r).get("description") or "")
+    except (OSError, ValueError):
+        return ""
+
+
 def with_uses(repos):
     """Name the project and a first test for each repo; drop those with no use. Unchanged
     when the model is silent."""
     rows = [
-        {"name": n, "reel": i["reel"], "about": brief(i["note"])[:240]} for n, i in repos.items()
+        {"name": n, "does": does, "reel": i["reel"], "about": brief(i["note"])[:240]}
+        for n, i in repos.items()
+        if (does := description(n))
     ]
-    uses = weekly_judges.repo_uses(rows, PROJECTS) if rows else None
+    uses = weekly_judges.repo_uses(rows, PROJECTS, STATE / "opus") if rows else None
     if uses is None:
         return repos
     out = {}
@@ -689,6 +703,15 @@ def shareable(missed):
     return {u: h for u, h in missed.items() if QUEUEABLE.match(u) and is_public(u)}
 
 
+def last_done(past, closed, day):
+    """How much of the last report was ticked: the one number that says it gets used."""
+    last = next((h for h in reversed(past) if h.get("date") != day), None)
+    if not last or not last.get("picks"):
+        return ""
+    ticked = sum(i in closed for i in last["picks"])
+    return f"Actions ticked from the {last['date']} report: {ticked} of {len(last['picks'])}."
+
+
 def queue_missed(missed, day):
     """Register pasted links the pipeline never saw, through the queue's own lock."""
     urls = [u for u in missed if auto_queue(u)]
@@ -757,6 +780,8 @@ def main(argv):
     spec = build_spec(
         rows, cands, picks, rung, repos, missed, failed, metric, prev, dropped, silent
     )
+    if used_line := last_done(past, closed, day):
+        spec["numbers"].insert(0, used_line)
     if queued := queued_this_week(now):
         spec["numbers"].append(f"{queued} pasted links were queued for capture this week.")
     if dry:
@@ -948,6 +973,9 @@ def test():
     picks[0]["judges"] = ["c", "o"]
     where_in = {str(i): [a] for i, a in enumerate("BAAAACB")}
     assert len(spread(picks, where_in, 2)) == 5
+    past = [{"date": "d1", "picks": ["a", "b"]}, {"date": "d2", "picks": ["c"]}]
+    assert last_done(past, {"a"}, "d2").endswith("1 of 2.") and last_done([], set(), "d2") == ""
+    assert last_done([*past, {"date": "d3", "picks": []}], {"a"}, "d4") == ""
     print("ok")
 
 

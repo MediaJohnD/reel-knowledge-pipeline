@@ -64,3 +64,10 @@ Prompt rules: Windows only, no assumed CRM facts, income claims are unproven.
 A machine that cannot be scanned is named in the report. If one judge fails the other decides;
 if both fail the report says so and the run exits 1. The sender mails only the files named in
 `ready.json`, written after a complete render and dated today, and treats them as opaque data.
+
+## Change, 2026-12-14
+
+Three judges (Codex, Opus, Groq) replace the Codex and free-cascade pair. The cascade fell
+through to a local model when the list was too big for Groq, and ties went to Codex. Picks are
+also written into the priorities note, repo uses are written by Opus from each repo's own
+description, and the Windows task starts at 05:00.
