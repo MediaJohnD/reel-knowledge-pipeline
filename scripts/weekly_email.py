@@ -67,10 +67,16 @@ def _card(inner):
     )
 
 
+def judged_by(judges):
+    if len(judges) > 2:
+        return "All three judges"
+    return " and ".join(judges) if len(judges) > 1 else "".join(judges) + " only"
+
+
 def _pick(number, total, p):
-    both = p["agreed"] == "both"
+    both = len(p["judges"]) > 1
     cls, (bg, fg) = ("agreed", AGREED) if both else ("single", SINGLE)
-    who = "Both judges" if both else "Codex pick" if p["agreed"] == "Codex" else "Free-model pick"
+    who = judged_by(p["judges"])
     chip = (
         f'<span class="{cls}" style="display:inline-block;padding:2px 8px;border-radius:999px;'
         f'background:{bg};color:{fg};font:600 12px/1.6 {SANS}">{who}</span>'
@@ -105,7 +111,7 @@ def subject(spec, day):
 def text(spec, day):
     out = [subject(spec, day), "", spec["headline"], ""]
     for i, p in enumerate(spec["picks"], 1):
-        judges = "both judges" if p["agreed"] == "both" else f"picked by {p['agreed']}"
+        judges = judged_by(p["judges"])
         out += [f"{i}. {p['action']}", f"   Why: {p['why']}", f"   Reel: {p['title']} ({judges})"]
         if url := web(p.get("url")):
             out.append(f"   {url}")

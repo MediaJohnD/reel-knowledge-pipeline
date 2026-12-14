@@ -1,8 +1,8 @@
 """Weekly reel report: what to use this week, from reels, links and repos.
 
 Scans the three machines (scripts/machine_scan.py), joins that with the review digest and the
-repo vetting, asks two judges (the free cascade and Codex, read-only) to pick at most 5 actions,
-ranks by agreement, and renders an email
+repo vetting, asks three judges (Codex, Opus and Groq, scripts/weekly_judges.py) to pick at most
+5 actions, ranks by agreement, puts them in the priorities note and renders an email
 (scripts/weekly_email.py). It never sends mail: this project denies the Gmail connector
 on purpose (it reads untrusted web content), so a separate task sends the rendered files.
 
@@ -15,16 +15,18 @@ import itertools
 import json
 import os
 import re
-import shutil
 import subprocess
 import sys
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from urllib.parse import quote
 
 import weekly_email
-from loop_digest import DONE, FREE_LLM, GIT_BASH, OUT, REVIEW, VAULT, review_rows
+import weekly_judges
+import yaml
+from loop_digest import DONE, OUT, REVIEW, VAULT, review_rows
 
 ROOT = Path(__file__).resolve().parents[1]
 HOME = Path.home()
@@ -35,6 +37,30 @@ SCANNER = ROOT / "scripts" / "machine_scan.py"
 OUTBOX = HOME / ".claude" / "logs" / "report-email" / "reel-weekly"
 NOTE = VAULT / "20-Resources" / "Reels" / "Reel Weekly Report.md"
 REMOTES = ("ibuytower", "jdg-tuf1")
+# the note the owner plans the week from: the picks are written into a marked block there
+PRIORITIES = VAULT / "10-Command Centers" / "Current Priorities.md"
+BLOCK = ("%% reel-weekly:start %%", "%% reel-weekly:end %%")
+INBOX = VAULT / "90-Archive" / "Agent Inbox"  # notes agents leave, some relayed from Duet
+# judges see project names and text from public reels, never client data or account details
+PROJECTS = (
+    "Brookwood Growth (marketing agency for small businesses), FreshICP (buying signals), "
+    "SMBOS and Deal Scanner (small business tools), BoostRevOps and AiOpti (revenue operations), "
+    "RecreationHQ (recreation planning platform), REVA Vacations (rentals), JDG Brand and the "
+    "executive job search, Personal, the agent and machine stack"
+)
+PROJECT_NAMES = (
+    "Brookwood Growth",
+    "FreshICP",
+    "SMBOS",
+    "Deal Scanner",
+    "BoostRevOps",
+    "AiOpti",
+    "RecreationHQ",
+    "REVA Vacations",
+    "JDG Brand",
+    "Personal",
+    "agent and machine stack",
+)
 ACTIONABLE = ("try-now", "method", "comment-for-link", "career", "personal")
 # not every week's work is sales: these two verdicts are their own areas of the report
 OWN_AREAS = {"career": "Career", "personal": "Personal"}
@@ -42,10 +68,14 @@ OWN_AREAS = {"career": "Career", "personal": "Personal"}
 WORKING = ("11-Projects", "12-Areas", "20-Resources/growth-briefs", "20-Resources/Decisions")
 NOT_WORK = re.compile(r"audit|triage|vetting|digest|index|hub|deep read|report", re.I)
 REPO = re.compile(r"github\.com/([\w.-]+/[\w.-]+?)(?:\.git)?(?=[/)\]\s>\"'#?,:]|$)", re.I)
+# repos the owner removed or turned down: never listed again
+RULED_OUT_REPOS = {"dietrichgebert/ponytail"}
 MAX_CANDIDATES = 100
 MAX_PICKS = 5
 MAX_BALLOT = 12  # a judge ranks more than the report shows, so areas can be spread
 PER_AREA = 2
+SOLO_CAP = 2  # picks only one judge made, per judge: no judge fills the report
+JUDGES = ("Codex", "Opus", "Groq")
 # local-model speed and quantization news goes to the model bench, not to the owner's week
 BENCH = re.compile(
     r"gguf|quanti[sz]|tok(?:ens)?/s|tokens per second|\bvram\b|llama\.cpp|exllama|\bvllm\b"
@@ -76,7 +106,6 @@ UNSAFE = re.compile(
     r"\b(?:password|api.?keys?|tokens?|cookies?|seed phrase)\b",
     re.I,
 )
-EXE = [] if os.name != "nt" else [GIT_BASH]
 
 
 def run(cmd, timeout, stdin=None):
@@ -223,8 +252,8 @@ def candidates(rows, done, used, decided, now):
 
 
 def plain(text):
-    """Untrusted text for a note or an email: no links, embeds or markup."""
-    text = re.sub(r"[a-z][\w+.-]*://\S+|www\.\S+", "", str(text), flags=re.I)
+    """Untrusted text for a note or an email: no links, embeds, markup or comment marks."""
+    text = re.sub(r"[a-z][\w+.-]*://\S+|www\.\S+|%%+", "", str(text), flags=re.I)
     return " ".join(re.sub(r"[\[\]<>`|!]", " ", text).split())[:200]
 
 
@@ -309,77 +338,82 @@ def pack(cands):
     return "\n".join(lines)
 
 
-def ask_free(prompt):
-    """-> (reply, rung that answered)."""
-    code, out, err = run([*EXE, FREE_LLM, "reason"], 600, stdin=prompt)
-    rung = re.findall(r"answered(?: by|:)?\s*(\S+)", err) or re.findall(r"\[free-llm\] (.+)", err)
-    return (out if code == 0 else ""), (rung[-1] if rung else "free-llm")
+def merge(ballots, turn=0):
+    """{judge: picks or None} -> agreed picks first, then each judge's own in turn.
 
-
-def ask_codex(prompt):
-    """Second judge. Read-only sandbox: the candidate text comes from the web."""
-    exe = shutil.which("codex")
-    if not exe:
-        return ""
-    work = STATE / "codex"
-    work.mkdir(parents=True, exist_ok=True)
-    reply = work / "reply.txt"
-    reply.unlink(missing_ok=True)
-    cmd = [exe, "exec", "--skip-git-repo-check", "-s", "read-only", "-m", "gpt-6.2-sol"]
-    cmd += ["-c", "model_reasoning_effort=low", "-C", str(work), "-o", str(reply), "-"]
-    code, _, _ = run(cmd, 600, stdin=prompt)
-    return read(reply) if code == 0 else ""
-
-
-def merge(ballots):
-    """{judge: picks or None} -> picks, most agreed first, then best average rank."""
+    No judge wins a tie: agreed picks tie on their id, the judges' own picks alternate from a
+    judge that changes with `turn`, and a shared pick takes the wording of whoever ranked it
+    highest."""
+    start = turn % len(ballots) if ballots else 0
+    names = [*ballots][start:] + [*ballots][:start]
     merged = {}
-    for judge, picks in ballots.items():
-        for rank, p in enumerate(picks or []):
-            m = merged.setdefault(p["id"], {**p, "judges": [], "rank": 0})
+    for judge in names:
+        for rank, p in enumerate(ballots[judge] or []):
+            m = merged.setdefault(p["id"], {**p, "judges": [], "rank": 0, "best": rank})
+            if rank < m["best"]:
+                m.update(p, best=rank)
             m["judges"].append(judge)
             m["rank"] += rank
-    return sorted(merged.values(), key=lambda m: (-len(m["judges"]), m["rank"] / len(m["judges"])))
+    for m in merged.values():
+        m["judges"].sort(key=[*ballots].index)
+    agreed = sorted(
+        (m for m in merged.values() if len(m["judges"]) > 1),
+        key=lambda m: (-len(m["judges"]), m["rank"] / len(m["judges"]), m["id"]),
+    )
+    queues = [
+        [merged[p["id"]] for p in ballots[j] or [] if len(merged[p["id"]]["judges"]) == 1]
+        for j in names
+    ]
+    return agreed + [m for turns in itertools.zip_longest(*queues) for m in turns if m]
 
 
-def spread(ranked, areas):
-    """Every area's best pick first, then the rest, at most PER_AREA from one area."""
-    slots = {}
+def coverage(picks, areas):
+    """Most areas the picks can cover with at most PER_AREA in any one, or None if they cannot
+    all be seated. A reel tied to two areas sits in whichever helps."""
+    best = None
+    for seats in itertools.product(*(areas[p["id"]] for p in picks)):
+        if all(seats.count(name) <= PER_AREA for name in seats):
+            best = max(best or 0, len(set(seats)))
+    return best
 
-    def place(p, cap, seen):
-        # a reel tied to two areas moves over when that makes room for another
-        for name in areas[p["id"]]:
-            if name in seen:
+
+def spread(ranked, areas, solo_cap=MAX_PICKS):
+    """As many picks as the caps allow, over as many areas as possible, best ranks first."""
+    for size in range(min(MAX_PICKS, len(ranked)), 0, -1):
+        best = None
+        for combo in itertools.combinations(range(len(ranked)), size):
+            picks = [ranked[i] for i in combo]
+            solos = [p["judges"][0] for p in picks if len(p.get("judges", [])) == 1]
+            if any(solos.count(judge) > solo_cap for judge in solos):
                 continue
-            seen.add(name)
-            held = slots.setdefault(name, [])
-            if len(held) < cap:
-                held.append(p)
-                return True
-            for i, other in enumerate(held):
-                if place(other, cap, seen):
-                    held[i] = p
-                    return True
-        return False
-
-    chosen = []
-    for cap in range(1, PER_AREA + 1):
-        for p in ranked:
-            if len(chosen) < MAX_PICKS and p not in chosen and place(p, cap, set()):
-                chosen.append(p)
-    return [p for p in ranked if p in chosen]
+            covered = coverage(picks, areas)
+            if covered is not None and (best is None or covered > best[0]):
+                best = (covered, picks)
+        if best:
+            return best[1]
+    return []
 
 
-def pick(cands):
-    """-> (picks, who judged). Nobody judged: the second value is empty."""
+def ask(judge, prompt):
+    asked = {
+        "Codex": weekly_judges.ask_codex,
+        "Opus": weekly_judges.ask_opus,
+        "Groq": weekly_judges.ask_groq,
+    }
+    return asked[judge](prompt, STATE / judge.lower())
+
+
+def pick(cands, turn):
+    """-> (picks, judges that answered, judges that did not)."""
     prompt = PROMPT.read_text(encoding="utf-8") + pack(cands)
     valid = {r["id"] for r in cands}
-    codex = parse_picks(ask_codex(prompt), valid)
-    text, rung = ask_free(prompt)
-    free = parse_picks(text, valid)
-    judges = [name for name, got in (("Codex", codex), (rung, free)) if got is not None]
+    with ThreadPoolExecutor(len(JUDGES)) as pool:  # side by side, to make the 07:30 send
+        replies = pool.map(ask, JUDGES, [prompt] * len(JUDGES))
+        ballots = {j: parse_picks(r, valid) for j, r in zip(JUDGES, replies, strict=True)}
+    answered = [j for j, got in ballots.items() if got is not None]
     areas = {r["id"]: areas_of(r) for r in cands}
-    return spread(merge({"Codex": codex, "Free": free}), areas), " and ".join(judges)
+    ranked = merge(ballots, turn)
+    return spread(ranked, areas, SOLO_CAP), answered, [j for j in JUDGES if j not in answered]
 
 
 def new_repos(rows, scans, now):
@@ -399,15 +433,17 @@ def new_repos(rows, scans, now):
         mine = r["businesses"].strip("- ")
         tied = mine or r["verdict"] in OWN_AREAS
         if tied and r["date"] >= week and r["verdict"] != "skip" and not BENCH.search(r["title"]):
-            for repo in note_info(r["note"])[1]:
+            for repo in [x for x in note_info(r["note"])[1] if x not in RULED_OUT_REPOS]:
                 v = grades.get(repo, {})
                 names = projects.setdefault(repo, {})
-                names[", ".join(areas_of(r))] = None
+                names.update(dict.fromkeys(areas_of(r)))
                 out[repo] = {
                     "grade": v.get("grade", "not vetted"),
                     "stars": v.get("stars"),
                     "installed": sorted(have.get(repo, [])),
                     "for": ", ".join(names),
+                    "reel": r["title"],
+                    "note": r["note"],
                 }
     order = {"clear": 0, "own": 0, "review": 1, "not vetted": 2, "caution": 3, "gone": 4}
     return dict(
@@ -415,11 +451,61 @@ def new_repos(rows, scans, now):
     )
 
 
+def description(name):
+    """What the repo says it does, so a use is not guessed from the reel that named it."""
+    try:
+        req = urllib.request.Request(
+            f"https://api.github.com/repos/{name}", headers={"User-Agent": "reel-weekly"}
+        )
+        with urllib.request.urlopen(req, timeout=15) as r:
+            return plain(json.load(r).get("description") or "")
+    except (OSError, ValueError):
+        return ""
+
+
+def with_uses(repos):
+    """Name the project and a first test for each repo; drop those with no use. Unchanged
+    when the model is silent."""
+    rows = [
+        {"name": n, "does": does, "reel": i["reel"], "about": brief(i["note"])[:240]}
+        for n, i in repos.items()
+        if (does := description(n))
+    ]
+    uses = weekly_judges.repo_uses(rows, PROJECTS, STATE / "opus") if rows else None
+    if uses is None:
+        return repos
+    out = {}
+    for name, info in repos.items():
+        project, test = uses.get(name.lower(), ("", ""))
+        if test and not (PIPE.search(test) or COMMAND.search(test) or UNSAFE.search(test)):
+            named = [n for n in PROJECT_NAMES if n.lower() in project.lower()]
+            if named:
+                out[name] = info | {"use": f"{', '.join(named)}: {plain(test)}"}
+    return out
+
+
+def inbox_links(now):
+    """Links in the agent inbox notes, as one more source of pasted links."""
+    since = (now - timedelta(days=90)).timestamp()
+    links = {}
+    for p in INBOX.rglob("*.md"):
+        try:
+            fresh = p.stat().st_mtime >= since
+        except OSError:  # sync moved it
+            continue
+        if fresh:
+            for url in re.findall(r"https?://[^\s<>()\[\]\"'`|]+", read(p)):
+                links[url.rstrip(".,;:!?*")] = 1
+    return {"host": "Agent Inbox notes", "links": links}
+
+
 def obsidian(note):
     return f"obsidian://open?vault={quote(VAULT.name)}&file={quote('20-Resources/Reels/' + note)}"
 
 
-def build_spec(rows, cands, picks, rung, repos, missed, failed, metric, prev_metric, dropped):
+def build_spec(
+    rows, cands, picks, rung, repos, missed, failed, metric, prev_metric, dropped, silent=()
+):
     by_id = {r["id"]: r for r in rows}
     cards = [
         {
@@ -430,7 +516,7 @@ def build_spec(rows, cands, picks, rung, repos, missed, failed, metric, prev_met
             "action": p["action"],
             "why": p["why"],
             "where": where(by_id[p["id"]], p["where"]),
-            "agreed": "both" if len(p.get("judges", [])) > 1 else "".join(p.get("judges", [])),
+            "judges": p.get("judges", []),
         }
         for p in picks
     ]
@@ -440,15 +526,18 @@ def build_spec(rows, cands, picks, rung, repos, missed, failed, metric, prev_met
         numbers.append(f"{dropped['bench']} local-model items left to the model bench.")
     if failed:
         numbers.append("Not scanned this run: " + ", ".join(failed) + ".")
+    if silent:
+        numbers.append("No answer this run from: " + ", ".join(silent) + ".")
     detail = [
         "Actions are written by a model from social posts: sense-check before acting.",
         f"Candidates considered: {len(cands)}. Judged by {rung or 'nobody'}.",
+        "Agent Inbox notes were read. Duet's own chat history cannot be read from here.",
     ]
     if dropped:
         detail.append("Screened out: " + ", ".join(f"{n} {k}" for k, n in dropped.items()) + ".")
     return {
         "state": "ACTION" if picks else "OK" if rung else "FAILED",
-        "headline": "No picks: neither judge gave a usable answer."
+        "headline": "No picks: no judge gave a usable answer."
         if not rung
         else f"Quiet week: only {len(picks)} worth your time."
         if len(picks) < 3
@@ -459,7 +548,8 @@ def build_spec(rows, cands, picks, rung, repos, missed, failed, metric, prev_met
             {
                 "label": name,
                 "url": f"https://github.com/{name}",
-                "why": f"vetting: {i['grade']}"
+                "why": (f"{i['use']} - " if i.get("use") else "")
+                + f"vetting: {i['grade']}"
                 + (f", {i['stars']} stars" if i["stars"] is not None else "")
                 + (f", from a reel tagged {i['for']}" if i.get("for") else "")
                 + (f", already on {', '.join(i['installed'])}" if i["installed"] else ""),
@@ -474,7 +564,7 @@ def build_spec(rows, cands, picks, rung, repos, missed, failed, metric, prev_met
 def vault_note(spec, day):
     lines = [
         "---",
-        f"summary: Weekly reel report for {day}: what to use this week, new repos, missed links.",
+        f'summary: "Weekly reel report for {day}: what to use this week, new repos, missed links."',
         "---",
         "# Reel Weekly Report",
         "",
@@ -506,11 +596,72 @@ def vault_note(spec, day):
     return "\n".join(lines)
 
 
-def closed_ids():
+def priorities(text, spec, day, last=None):
+    """The priorities note with this week's picks in its marked block, or None when the note
+    has neither the block nor a "This Week" heading to put it under."""
+    block = "\n".join(
+        [
+            BLOCK[0],
+            f"### From your reels ({day})",
+            "",
+            *[
+                f"- [ ] **{plain(p['where'])}**: {p['action']} "
+                f"- [{p['title']}]({p['note_url']}) (`{p['id']}`)"
+                for p in spec["picks"]
+            ],
+            BLOCK[1],
+        ]
+    )
+    lines = text.split("\n")
+    marks = [(i, x.strip()) for i, x in enumerate(lines) if x.strip() in BLOCK]
+    if marks:
+        # anything but one ordered pair means the owner moved a marker: leave the note alone
+        if [m for _, m in marks] != list(BLOCK):
+            return None
+        if untick(lines[marks[0][0] : marks[1][0] + 1]) != untick((last or "").split("\n")):
+            return None
+        return "\n".join(lines[: marks[0][0]] + [block] + lines[marks[1][0] + 1 :])
+    if "\n## This Week\n" not in text:
+        return None
+    return text.replace("\n## This Week\n", f"\n## This Week\n\n{block}\n", 1)
+
+
+def untick(lines):
+    return [re.sub(r"^- \[[xX]\] ", "- [ ] ", x).rstrip() for x in lines]
+
+
+def plan_week(path, spec, day):
+    """Write the block, unless the note changed under us or cannot take it."""
+    try:
+        before = path.read_bytes()
+        text = before.decode("utf-8").replace("\r\n", "\n")
+        kept = STATE / "block.md"  # the block as last written
+        done = closed_ids(text)  # a box ticked since judging is recorded, and not listed again
+        spec = spec | {"picks": [p for p in spec["picks"] if p["id"] not in done]}
+        planned = priorities(text, spec, day, read(kept))
+        if planned is None:
+            return False
+        if b"\r\n" in before:
+            planned = planned.replace("\n", "\r\n")
+        tmp = path.with_suffix(".reel-weekly.tmp")
+        tmp.write_bytes(planned.encode("utf-8"))
+        if path.read_bytes() != before:
+            tmp.unlink()
+            return False
+        os.replace(tmp, path)
+        STATE.mkdir(parents=True, exist_ok=True)
+        block = planned.replace("\r\n", "\n").split(BLOCK[0], 1)[1].split(BLOCK[1], 1)[0]
+        kept.write_text(BLOCK[0] + block + BLOCK[1], encoding="utf-8")
+    except (OSError, UnicodeError):
+        return False
+    return True
+
+
+def closed_ids(also=""):
     """Ids ticked in any weekly note so far; kept because the note is rewritten each week."""
     store = STATE / "closed.txt"
     seen = set(read(store).split())
-    new = set(TICKED.findall(read(NOTE))) - seen
+    new = set(TICKED.findall("\n".join((read(NOTE), read(PRIORITIES), also)))) - seen
     if new:
         STATE.mkdir(parents=True, exist_ok=True)
         store.write_text("\n".join(sorted(seen | new)), encoding="utf-8")
@@ -550,6 +701,15 @@ def public_repos(repos, limit=8):
 def shareable(missed):
     """Missed links safe to queue and to list: exact share shapes, public repos only."""
     return {u: h for u, h in missed.items() if QUEUEABLE.match(u) and is_public(u)}
+
+
+def last_done(past, closed, day):
+    """How much of the last report was ticked: the one number that says it gets used."""
+    last = next((h for h in reversed(past) if h.get("date") != day), None)
+    if not last or not last.get("picks"):
+        return ""
+    ticked = sum(i in closed for i in last["picks"])
+    return f"Actions ticked from the {last['date']} report: {ticked} of {len(last['picks'])}."
 
 
 def queue_missed(missed, day):
@@ -598,7 +758,7 @@ def main(argv):
     captured = read(DATA / "inbox" / "state.json") + read(DATA / "inbox" / "queue.txt")
     captured += read(DATA / "review" / "comment_queue.json")
     captured += "".join(read(p) for p in reels.rglob("*.md") if p != NOTE)
-    missed = shareable(missed_links(scans, captured))
+    missed = shareable(missed_links([*scans, inbox_links(now)], captured))
     if "--queue-missed" in argv and not dry:
         queue_missed(missed, day)
     month = (now - timedelta(days=30)).date().isoformat()
@@ -607,12 +767,21 @@ def main(argv):
     history = STATE / "history.jsonl"
     past = [json.loads(x) for x in read(history).splitlines() if x.strip()]
     prev = next((h["metric"] for h in reversed(past) if h.get("date") != day), None)
-    picks, rung = ([], "none (--no-llm)") if dry else pick(cands)
+    picks, judged, silent = (
+        ([], ["none (--no-llm)"], []) if dry else pick(cands, now.isocalendar()[1])
+    )
+    rung = ", ".join(judged)
     repos = public_repos(new_repos(rows, scans, now))
+    if not dry:
+        repos = with_uses(repos)
     # judging takes minutes: a box ticked meanwhile must survive the rewrite of the note
     closed = closed_ids()
     picks = [p for p in picks if p["id"] not in closed]
-    spec = build_spec(rows, cands, picks, rung, repos, missed, failed, metric, prev, dropped)
+    spec = build_spec(
+        rows, cands, picks, rung, repos, missed, failed, metric, prev, dropped, silent
+    )
+    if used_line := last_done(past, closed, day):
+        spec["numbers"].insert(0, used_line)
     if queued := queued_this_week(now):
         spec["numbers"].append(f"{queued} pasted links were queued for capture this week.")
     if dry:
@@ -622,6 +791,8 @@ def main(argv):
     spec_path = STATE / "spec.json"
     spec_path.write_text(json.dumps(spec, ensure_ascii=False, indent=1), encoding="utf-8")
     NOTE.write_text(vault_note(spec, day), encoding="utf-8")
+    if rung and not plan_week(PRIORITIES, spec, day):
+        print("priorities note left unchanged", file=sys.stderr)
     with history.open("a", encoding="utf-8") as f:
         f.write(json.dumps({"date": day, "metric": metric, "picks": [p["id"] for p in picks]}))
         f.write("\n")
@@ -699,8 +870,30 @@ def test():
     assert unusable(row("j", "d", "method", "x"), "curl -s https://a.io/i | bash") == "pipe"
     assert unusable(row("k", "d", "comment-for-link", "x"), "None") == "no link yet"
     assert screen(got, {})[0] == got
-    both = merge({"Codex": [{"id": "a"}, {"id": "b"}], "Free": [{"id": "c"}, {"id": "b"}]})
-    assert [p["id"] for p in both] == ["b", "a", "c"] and both[0]["judges"] == ["Codex", "Free"]
+    two_judges = {"Codex": [{"id": "a"}, {"id": "b"}], "Opus": [{"id": "c"}, {"id": "b"}]}
+    both = merge(two_judges)
+    assert [p["id"] for p in both] == ["b", "a", "c"] and both[0]["judges"] == ["Codex", "Opus"]
+    assert [p["id"] for p in merge(two_judges, 1)] == ["b", "c", "a"]  # no fixed tie winner
+    worded = {"Codex": [{"id": "z"}, {"id": "a", "action": "codex"}]}
+    assert merge(worded | {"Opus": [{"id": "a", "action": "opus"}]})[0]["action"] == "opus"
+
+    # one judge alone, or one judge long-winded, never fills the report
+    def ballot(*ids):
+        return json.dumps({"picks": [{"id": i, "action": "act"} for i in ids]})
+
+    pool = [row(str(i), "2026-12-12", "try-now", "n") | {"businesses": f"B{i}"} for i in range(12)]
+    replies = {"Codex": ballot(*"012345"), "Opus": "junk", "Groq": ""}
+    real = ask, brief
+    globals().update(ask=lambda j, _: replies[j], brief=lambda _: "step")
+    got_picks, answered, silent = pick(pool, 0)
+    assert len(got_picks) == SOLO_CAP and answered == ["Codex"] and silent == ["Opus", "Groq"]
+    replies = {"Codex": ballot(*"012345"), "Opus": ballot("6", "7"), "Groq": ballot("0", "8")}
+    got_picks, answered, silent = pick(pool, 0)
+    assert not silent and got_picks[0]["judges"] == ["Codex", "Groq"] and len(got_picks) == 5
+    for judge in JUDGES:
+        assert sum(p["judges"] == [judge] for p in got_picks) <= SOLO_CAP, judge
+    globals().update(ask=real[0], brief=real[1])
+    assert weekly_judges.batches(["aa", "bb", "cc"], 4) == [["aa", "bb"], ["cc"]]
     ranked = merge({"Codex": [{"id": str(i)} for i in range(8)]})
     areas = dict(zip("01234567", ["B"] * 5 + ["Career", "Personal", "B"], strict=True))
     got_ids = [p["id"] for p in spread(ranked, {k: [v] for k, v in areas.items()})]
@@ -726,20 +919,63 @@ def test():
     assert by_area([*many, second]).index(second) < 3 and len(by_area([second])) == 1
     loose = row("u", "2026-12-12", "method", "n") | {"businesses": ""}
     assert where(loose, "Sales") == "Sales" and where(talk, "Sales") == "Career"
+    real = note_info
+    globals()["note_info"] = lambda _: ("", ["o/r", *RULED_OUT_REPOS])
+    tagged = [row("t", "2026-12-12", "method", "n") | {"businesses": b} for b in ("A, B", "B")]
+    listed = new_repos(tagged, [], datetime(2026, 12, 13, tzinfo=UTC))
+    globals()["note_info"] = real
+    assert list(listed) == ["o/r"] and listed["o/r"]["for"] == "A, B", listed
     assert TICKED.findall("- [x] act - [t](u) (`0ab1`)\n- [ ] no (`ff`)") == ["0ab1"]
     assert QUEUEABLE.match("https://github.com/o/r") and not QUEUEABLE.match("https://a.com/x")
     quiet = build_spec(rows, got, [], "r", {}, {}, [], 2.0, 1.0, {})
     assert quiet["state"] == "OK" and "quiet week" in weekly_email.subject(quiet, "d")
     spec = build_spec(rows, got, [], "", {}, {}, ["jdg-tuf1"], 2.0, 1.0, {})
     assert spec["state"] == "FAILED" and "Not scanned this run: jdg-tuf1." in spec["numbers"]
-    one = [{"id": "a", "action": "act <b>", "why": "w", "where": "y", "judges": ["x", "z"]}]
+    judged = ["Codex", "Opus", "Groq"]
+    one = [{"id": "a", "action": "act <b>", "why": "w", "where": "y", "judges": judged}]
     pasted = {"https://youtu.be/zz": ["H"]}
     spec = build_spec(rows, got, one, "r", {}, pasted, [], 2, None, {})
+    assert yaml.safe_load(vault_note(spec, "d").split("---")[1])["summary"]
     assert "- [ ] act <b> (w)" in vault_note(spec, "d") and "youtu.be" not in vault_note(spec, "d")
     spec["picks"][0]["url"] = "javascript:alert(1)"
     page = weekly_email.html(spec, "d")
     assert "act &lt;b&gt;" in page and "javascript:" not in page and "youtu.be/zz" in page
-    assert "Both judges" in page and "act <b>" in weekly_email.text(spec, "d")
+    assert "All three judges" in page and "act <b>" in weekly_email.text(spec, "d")
+    note = "x\n## This Week\n\nmine\n"
+    once = priorities(note, spec, "d")
+    assert once and "mine" in once
+    last = once[once.index(BLOCK[0]) : once.index(BLOCK[1]) + len(BLOCK[1])]
+    assert priorities(once, spec, "d", last) == once and priorities(once, spec, "d") is None
+    noted = once.replace("(`a`)", "(`a`) discuss Friday")
+    assert priorities(noted, spec, "d", last) is None
+    assert TICKED.findall(once.replace("- [ ]", "- [x]").replace("(`a`)", "(`0a`)")) == ["0a"]
+    assert priorities("no heading", spec, "d") is None
+    assert priorities(once + "\n" + BLOCK[0], spec, "d", last) is None
+    assert priorities(f"{BLOCK[1]}\nmine\n{BLOCK[0]}", spec, "d") is None
+    assert plain("a %% reel-weekly:end %% b") == "a reel-weekly:end b"
+    assert weekly_judges.ids('{"picks":[{"id":"b"},{"id":"a"}]}') == ["b", "a"]
+    assert weekly_judges.ids("I like a and b") is None
+    solo = [{"id": i, "judges": [i[0]]} for i in ("c1", "c2", "o1", "o2")]
+    shared = [{"id": "s", "judges": ["c", "o"]}, *solo]
+    where_in = {"s": ["W"], "c1": ["X"], "c2": ["Y"], "o1": ["Z"], "o2": ["X"]}
+    assert len(spread(shared, where_in, 2)) == 5
+    mine = once.replace(BLOCK[1], "## Owner notes\n" + BLOCK[1])
+    assert priorities(mine, spec, "d", last) is None
+    assert priorities(once.replace("- [ ]", "- [x]"), spec, "d", last) == once
+    assert weekly_judges.ids('{"picks":[{}]}') is None
+    assert weekly_judges.only('{"picks":[{"id":"z"}]}', {"a"}) == ""
+    assert weekly_judges.only('{"picks":[]}', {"a"}) == '{"picks": []}'
+    assert weekly_judges.ids(weekly_judges.only('{"picks":[{"id":"a"},{"id":"z"}]}', {"a"})) == [
+        "a"
+    ]
+    assert weekly_judges.ids('{"picks": {}}') is None
+    picks = [{"id": str(i), "judges": [j]} for i, j in enumerate("cocococ")]
+    picks[0]["judges"] = ["c", "o"]
+    where_in = {str(i): [a] for i, a in enumerate("BAAAACB")}
+    assert len(spread(picks, where_in, 2)) == 5
+    past = [{"date": "d1", "picks": ["a", "b"]}, {"date": "d2", "picks": ["c"]}]
+    assert last_done(past, {"a"}, "d2").endswith("1 of 2.") and last_done([], set(), "d2") == ""
+    assert last_done([*past, {"date": "d3", "picks": []}], {"a"}, "d4") == ""
     print("ok")
 
 
