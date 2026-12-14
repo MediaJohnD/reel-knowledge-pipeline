@@ -15,6 +15,7 @@ from pathlib import Path
 
 HOME = Path.home()
 SINCE = time.time() - 90 * 86400
+SINCE_ISO = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(SINCE))
 URL = re.compile(r"https?://[^\s\"'<>)\]}|`\\]+")
 HOSTS = re.compile(
     r"^https?://(?:www\.|m\.)?(instagram\.com/(?:reel|reels|p|tv)/|github\.com/[\w.-]+/[\w.-]+"
@@ -67,8 +68,12 @@ def links():
                         if "http" not in line:
                             continue
                         try:
-                            text = typed_text(json.loads(line))
+                            rec = json.loads(line)
+                            text = typed_text(rec)
                         except (ValueError, AttributeError):
+                            continue
+                        # a resumed session keeps old messages in a recently changed file
+                        if str(rec.get("timestamp") or SINCE_ISO) < SINCE_ISO:
                             continue
                         for u in URL.findall(text):
                             u = clean(u)

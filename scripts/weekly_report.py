@@ -17,6 +17,7 @@ import re
 import shutil
 import subprocess
 import sys
+import urllib.request
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from urllib.parse import quote
@@ -48,8 +49,16 @@ BENCH = re.compile(
 # never suggest piping a downloaded script into a shell
 PIPE = re.compile(r"(?:curl|wget|irm|iwr)\b[^|\n]*\|\s*(?:sudo\s+)?(?:ba|z)?sh\b|\|\s*iex\b", re.I)
 TICKED = re.compile(r"^- \[[xX]\] .*\(`([0-9a-f]+)`\)", re.M)
+# only exact share shapes are queued or listed: a pasted path can carry private names or tokens
 QUEUEABLE = re.compile(
-    r"https://(?:www\.)?(?:github\.com(?!/mediajohnd/)|youtube\.com|youtu\.be|instagram\.com|facebook\.com/share)/"
+    r"https://(?:www\.)?(?:github\.com/(?!mediajohnd/)[\w.-]+/[\w.-]+"
+    r"|youtube\.com/watch\?v=[\w-]+|youtu\.be/[\w-]+|instagram\.com/(?:reel|reels|p|tv)/[\w-]+"
+    r"|facebook\.com/share/(?:[rv]/)?[\w-]+)$",
+    re.I,
+)
+# a judge's wording never becomes a command to run
+COMMAND = re.compile(
+    r"\b(?:curl|wget|irm|iwr|iex|npx|pip3? install|npm i(?:nstall)?|winget)\b", re.I
 )
 EXE = [] if os.name != "nt" else [GIT_BASH]
 
@@ -185,21 +194,32 @@ def candidates(rows, done, used, decided, now):
     return out
 
 
+def plain(text):
+    """Untrusted text for a note or an email: no links, embeds or markup."""
+    text = re.sub(r"[a-z][\w+.-]*://\S+|www\.\S+", "", str(text), flags=re.I)
+    return " ".join(re.sub(r"[\[\]<>`|!]", " ", text).split())[:200]
+
+
 def parse_picks(text, valid):
-    """Model reply -> picks. Unknown ids and malformed entries are dropped."""
+    """Model reply -> picks, or None when the reply is unusable (not the same as no picks)."""
     m = re.search(r"\{.*\}", text, re.S)
     try:
         picks = json.loads(m.group(0))["picks"] if m else []
     except (ValueError, KeyError, TypeError):
-        return []
+        return None
+    if not m or not isinstance(picks, list):
+        return None
     out, seen = [], set()
-    for p in picks if isinstance(picks, list) else []:
-        if isinstance(p, dict) and p.get("id") in valid and p["id"] not in seen:
+    for p in picks:
+        if not isinstance(p, dict) or not isinstance(p.get("id"), str):
+            continue
+        action = str(p.get("action", ""))
+        if p["id"] in valid and p["id"] not in seen:
+            if PIPE.search(action) or COMMAND.search(action):
+                continue
             seen.add(p["id"])
-            out.append(
-                {k: " ".join(str(p.get(k, "")).split())[:200] for k in ("action", "why", "where")}
-                | {"id": p["id"]}
-            )
+            words = {k: plain(p.get(k, "")) for k in ("action", "why", "where")}
+            out.append(words | {"id": p["id"]})
     return out[:MAX_PICKS]
 
 
@@ -247,10 +267,10 @@ def ask_codex(prompt):
 
 
 def merge(ballots):
-    """{judge: picks} -> picks, most agreed first, then best average rank."""
+    """{judge: picks or None} -> picks, most agreed first, then best average rank."""
     merged = {}
     for judge, picks in ballots.items():
-        for rank, p in enumerate(picks):
+        for rank, p in enumerate(picks or []):
             m = merged.setdefault(p["id"], {**p, "judges": [], "rank": 0})
             m["judges"].append(judge)
             m["rank"] += rank
@@ -259,14 +279,14 @@ def merge(ballots):
 
 
 def pick(cands):
-    """-> (picks, who judged). Empty picks when both judges failed."""
+    """-> (picks, who judged). Nobody judged: the second value is empty."""
     prompt = PROMPT.read_text(encoding="utf-8") + pack(cands)
     valid = {r["id"] for r in cands}
     codex = parse_picks(ask_codex(prompt), valid)
     text, rung = ask_free(prompt)
     free = parse_picks(text, valid)
-    judges = [name for name, got in (("Codex", codex), (rung, free)) if got]
-    return merge({"Codex": codex, "Free": free}), " and ".join(judges) or "nobody"
+    judges = [name for name, got in (("Codex", codex), (rung, free)) if got is not None]
+    return merge({"Codex": codex, "Free": free}), " and ".join(judges)
 
 
 def new_repos(rows, scans, now):
@@ -305,7 +325,7 @@ def build_spec(rows, cands, picks, rung, repos, missed, failed, metric, prev_met
     by_id = {r["id"]: r for r in rows}
     table = [
         [
-            {"text": by_id[p["id"]]["title"], "url": obsidian(by_id[p["id"]]["note"])},
+            {"text": plain(by_id[p["id"]]["title"]), "url": obsidian(by_id[p["id"]]["note"])},
             p["action"],
             p["why"],
             p["where"],
@@ -322,17 +342,19 @@ def build_spec(rows, cands, picks, rung, repos, missed, failed, metric, prev_met
         takeaways.append(f"{dropped['bench']} local-model items left to the model bench.")
     if failed:
         takeaways.append("Not scanned this run: " + ", ".join(failed) + ".")
-    detail = [f"Candidates considered: {len(cands)}. Judged by {rung}."]
+    detail = [f"Candidates considered: {len(cands)}. Judged by {rung or 'nobody'}."]
     if dropped:
         detail.append("Screened out: " + ", ".join(f"{n} {k}" for k, n in dropped.items()) + ".")
-    detail += [f"Missed link: {u} ({', '.join(h)})" for u, h in list(missed.items())[:25]]
+    listed = [(u, h) for u, h in missed.items() if QUEUEABLE.match(u)][:25]
+    detail += [f"Missed link: {u} ({', '.join(h)})" for u, h in listed]
     return {
         "title": "Reel Weekly",
-        "state": "ACTION" if picks else "FAILED",
-        "headline": (f"Quiet week: only {len(picks)} worth your time." if len(picks) < 3 else "")
-        or f"{len(picks)} things to use this week."
-        if picks
-        else "No picks: neither judge gave a usable answer.",
+        "state": "ACTION" if picks else "OK" if rung else "FAILED",
+        "headline": "No picks: neither judge gave a usable answer."
+        if not rung
+        else f"Quiet week: only {len(picks)} worth your time."
+        if len(picks) < 3
+        else f"{len(picks)} things to use this week.",
         "summary": f"{len(picks)} to use" if picks else "",
         "takeaways": takeaways,
         "table": {"columns": ["Reel", "Do this", "Why", "Where", "Agreed"], "rows": table},
@@ -397,17 +419,36 @@ def closed_ids():
     return seen | new
 
 
+def is_public(url):
+    """False for a repo GitHub will not show anonymously: its name never goes further."""
+    m = re.search(r"github\.com/([\w.-]+/[\w.-]+)$", url, re.I)
+    if not m:
+        return True
+    req = urllib.request.Request(
+        f"https://api.github.com/repos/{m.group(1)}", headers={"User-Agent": "reel-weekly"}
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=15):
+            return True
+    except OSError:
+        return False
+
+
 def queue_missed(missed, day):
-    """Send pasted links the pipeline never saw to the capture queue, and log them."""
-    urls = [u for u in missed if QUEUEABLE.match(u)]
-    queue = DATA / "inbox" / "queue.txt"
-    if urls:
-        old = read(queue)
-        with queue.open("a", encoding="utf-8") as f:
-            f.write(("\n" if old and not old.endswith("\n") else "") + "\n".join(urls) + "\n")
-        STATE.mkdir(parents=True, exist_ok=True)
-        with (STATE / "queued.txt").open("a", encoding="utf-8") as f:
-            f.writelines(f"{day} {u}\n" for u in urls)
+    """Register pasted links the pipeline never saw, through the queue's own lock."""
+    urls = [u for u in missed if QUEUEABLE.match(u) and is_public(u)]
+    if not urls:
+        return
+    from reel_pipeline.config import load_settings
+    from reel_pipeline.models import QueueSource
+    from reel_pipeline.queue_manager import QueueManager
+
+    queue = QueueManager(load_settings())
+    for u in urls:
+        queue.add_url(u, QueueSource.QUEUE_FILE)
+    STATE.mkdir(parents=True, exist_ok=True)
+    with (STATE / "queued.txt").open("a", encoding="utf-8") as f:
+        f.writelines(f"{day} {u}\n" for u in urls)
 
 
 def queued_this_week(now):
@@ -418,6 +459,9 @@ def queued_this_week(now):
 def main(argv):
     now = datetime.now(UTC)
     day = now.astimezone().date().isoformat()
+    ready = STATE / "ready.json"  # the sender mails only what this file names, dated today
+    if "--pack" not in argv:
+        ready.unlink(missing_ok=True)
     scans, failed = ([], []) if "--no-scan" in argv else scan_machines()
     rows = review_rows(read(REVIEW))
     m = DONE.search(read(OUT))
@@ -461,8 +505,12 @@ def main(argv):
         120,
     )
     print(out or err)
-    if code or not picks:
+    if code or not rung:
         sys.exit(1)
+    ready.write_text(
+        json.dumps({"date": day} | json.loads(out.strip().splitlines()[-1])["paths"]),
+        encoding="utf-8",
+    )
 
 
 def test():
@@ -495,7 +543,12 @@ def test():
         '{"id":"a"}]} y'
     )
     assert parse_picks(reply, {"a"}) == [{"action": "do it", "why": "w", "where": "y", "id": "a"}]
-    assert parse_picks("no json", {"a"}) == [] and parse_picks('{"picks":1}', {"a"}) == []
+    assert parse_picks("no json", {"a"}) is None and parse_picks('{"picks":1}', {"a"}) is None
+    assert parse_picks('{"picks":[]}', {"a"}) == []
+    assert parse_picks('{"picks":[{"id":["a"]},{"id":"a","action":"run npx x"}]}', {"a"}) == []
+    assert plain("see ![x](https://e.vil/p.png) `now`") == "see x ( now"
+    assert not QUEUEABLE.match("https://github.com/MediaJohnD/private")
+    assert not QUEUEABLE.match("https://github.com/o/r/blob/main/secret-token.txt")
     scans = [
         {"host": "H1", "links": {"https://github.com/o/Seen": 1, "https://youtu.be/abcdefgh": 1}},
         {"host": "H2", "links": {"https://youtu.be/abcdefgh": 1}},
@@ -514,7 +567,8 @@ def test():
     assert [p["id"] for p in both] == ["b", "a", "c"] and both[0]["judges"] == ["Codex", "Free"]
     assert TICKED.findall("- [x] act - [t](u) (`0ab1`)\n- [ ] no (`ff`)") == ["0ab1"]
     assert QUEUEABLE.match("https://github.com/o/r") and not QUEUEABLE.match("https://a.com/x")
-    spec = build_spec(rows, got, [], "r", {}, {}, ["jdg-tuf1"], 2.0, 1.0, {})
+    assert build_spec(rows, got, [], "r", {}, {}, [], 2.0, 1.0, {})["state"] == "OK"
+    spec = build_spec(rows, got, [], "", {}, {}, ["jdg-tuf1"], 2.0, 1.0, {})
     assert spec["state"] == "FAILED" and "Not scanned this run: jdg-tuf1." in spec["takeaways"]
     spec = build_spec(
         rows,

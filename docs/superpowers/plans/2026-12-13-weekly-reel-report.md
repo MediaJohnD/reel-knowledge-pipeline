@@ -25,7 +25,7 @@ Scheduler.
 - A machine is off: the report names it and still renders.
 - The owner ticks a box, then the note is rewritten: the id stays closed.
 - The queue file lacks a trailing newline: appended links stay on their own lines.
-- A stale render (the Windows task did not run): the sender does not send it.
+- A stale or half-written render: `ready.json` is missing or not dated today, so nothing is sent.
 
 ### Task 1: Report script (done)
 
@@ -48,7 +48,7 @@ Scheduler.
 ### Task 3: Schedule
 
 - [ ] Register Windows task `Reel Weekly Report`: Monday 06:30, `wscript.exe` with
-      `bin\run-hidden.vbs` and `run-weekly.bat`, start when available.
+      `C:\Users\media\bin\run-hidden.vbs` (shared launcher outside the repo) and `run-weekly.bat`, start when available.
 - [ ] Run it once; `LastTaskResult` is 0 and today's files exist.
 - [ ] Create scheduled task `reel-weekly-report-send`: Monday 07:30. The owner sets its folder to
       one that allows Gmail.
