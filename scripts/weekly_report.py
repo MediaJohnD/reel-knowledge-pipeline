@@ -40,7 +40,7 @@ REMOTES = ("ibuytower", "jdg-tuf1")
 # the note the owner plans the week from: the picks are written into a marked block there
 PRIORITIES = VAULT / "10-Command Centers" / "Current Priorities.md"
 BLOCK = ("%% reel-weekly:start %%", "%% reel-weekly:end %%")
-INBOX = VAULT / "90-Archive" / "Agent Inbox"  # where Duet's side leaves notes
+INBOX = VAULT / "90-Archive" / "Agent Inbox"  # notes agents leave, some relayed from Duet
 # judges see project names and text from public reels, never client data or account details
 PROJECTS = (
     "Brookwood Growth (marketing agency for small businesses), FreshICP (buying signals), "
@@ -485,7 +485,7 @@ def with_uses(repos):
 
 
 def inbox_links(now):
-    """Links in the notes Duet's side left in the vault, as one more source of pasted links."""
+    """Links in the agent inbox notes, as one more source of pasted links."""
     since = (now - timedelta(days=90)).timestamp()
     links = {}
     for p in INBOX.rglob("*.md"):
@@ -496,7 +496,7 @@ def inbox_links(now):
         if fresh:
             for url in re.findall(r"https?://[^\s<>()\[\]\"'`|]+", read(p)):
                 links[url.rstrip(".,;:!?*")] = 1
-    return {"host": "Duet inbox notes", "links": links}
+    return {"host": "Agent Inbox notes", "links": links}
 
 
 def obsidian(note):
@@ -531,7 +531,7 @@ def build_spec(
     detail = [
         "Actions are written by a model from social posts: sense-check before acting.",
         f"Candidates considered: {len(cands)}. Judged by {rung or 'nobody'}.",
-        "Duet's inbox notes in the vault were read; its chat history cannot be read from here.",
+        "Agent Inbox notes were read. Duet's own chat history cannot be read from here.",
     ]
     if dropped:
         detail.append("Screened out: " + ", ".join(f"{n} {k}" for k, n in dropped.items()) + ".")

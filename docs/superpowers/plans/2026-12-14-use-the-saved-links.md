@@ -36,7 +36,7 @@ email that a separate task sends.
 - [x] Marked block in `10-Command Centers/Current Priorities.md`; a tick there retires the reel.
 - [x] Repo section names the project and a first step; repos with no use are dropped.
 - [x] Ticked count of the previous report printed first.
-- [x] Agent Inbox links (Duet's notes) added to the pasted-link check.
+- [x] Agent Inbox note links added to the pasted-link check.
 
 ### Task 3: Delivery (owner steps)
 
@@ -45,5 +45,5 @@ email that a separate task sends.
 
 ### Task 4: Review on 2027-01-11
 
-- [ ] Read four reports' ticked counts. None ticked: set `MAX_PICKS = 1`. One or more: keep, and
-  drop whichever judge supplied none of the ticked picks.
+- [ ] Read four reports' ticked counts. None ticked: set `MAX_PICKS = 1`. Report which judges
+  picked the ticked actions; the three judges stay unless John changes them.
