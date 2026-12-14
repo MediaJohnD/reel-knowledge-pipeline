@@ -175,11 +175,10 @@ def note_info(note):
     return (m.group(1).strip() if m else ""), sorted({r.lower() for r in REPO.findall(body)})
 
 
-def unusable(r, step, about=""):
+def unusable(r, step):
     """Why a reel is not worth a slot in the owner's week, or None."""
-    # career and personal reels are never model news, whatever words they use
-    news = BENCH.search(f"{r['title']} {step}") or len(BENCH.findall(about)) > 1
-    if news and r["verdict"] not in OWN_AREAS:
+    # career and personal reels are never model news, whatever words their titles use
+    if r["verdict"] not in OWN_AREAS and BENCH.search(f"{r['title']} {step}"):
         return "bench"
     if PIPE.search(step):
         return "pipe"
@@ -188,11 +187,11 @@ def unusable(r, step, about=""):
     return None
 
 
-def screen(cands, steps, about=None):
+def screen(cands, steps):
     """-> (usable candidates, {reason: count} of the dropped ones)."""
     keep, dropped = [], {}
     for r in cands:
-        why = unusable(r, steps.get(r["id"], ""), (about or {}).get(r["id"], ""))
+        why = unusable(r, steps.get(r["id"], ""))
         if why:
             dropped[why] = dropped.get(why, 0) + 1
         else:
@@ -582,11 +581,7 @@ def main(argv):
     done |= closed_ids()
     used = linked_slugs(VAULT)
     found = candidates(rows, done, used, decided_text(VAULT), now)
-    cands, dropped = screen(
-        found,
-        {r["id"]: note_info(r["note"])[0] for r in found},
-        {r["id"]: brief(r["note"]) for r in found},
-    )
+    cands, dropped = screen(found, {r["id"]: note_info(r["note"])[0] for r in found})
     if "--pack" in argv:
         Path(argv[argv.index("--pack") + 1]).write_text(
             PROMPT.read_text(encoding="utf-8") + pack(cands), encoding="utf-8"
@@ -711,18 +706,15 @@ def test():
     assert len(spread(merge({"Codex": [{"id": i} for i in two]}), two)) == 4
     two = {"0": ["B"], "1": ["A", "B"], "2": ["C"], "3": ["A"], "4": ["A"]}
     assert len(spread(merge({"Codex": [{"id": i} for i in two]}), two)) == 5
-    talk = row("y", "2026-12-12", "career", "talk")
-    assert unusable(talk, "None", "GPU roles: explain GPU use") is None
-    assert unusable(talk | {"title": "GPU leadership interview"}, "None") is None
+    talk = row("y", "2026-12-12", "career", "talk") | {"title": "GPU leadership interview"}
+    assert unusable(talk, "None") is None
+    assert unusable(talk | {"verdict": "method"}, "None") == "bench"
     assert [p["id"] for p in kept] == ["0", "1", "2", "4", "5"]
     assert areas_of(row("p", "2026-12-12", "personal", "n")) == ["Personal"]
     assert areas_of(row("q", "2026-12-12", "method", "n") | {"businesses": ""}) == ["General"]
     many = [row(str(i), "2026-12-12", "try-now", "n") for i in range(MAX_CANDIDATES)]
     many.append(row("late", "2026-12-01", "career", "n"))
     assert by_area(many)[1]["id"] == "late"
-    quant = row("z", "2026-12-12", "method", "calm")
-    assert unusable(quant, "None", "A new GGUF quantization") == "bench"
-    assert unusable(quant, "None", "Captions reels. A GPU is optional.") is None
     assert TICKED.findall("- [x] act - [t](u) (`0ab1`)\n- [ ] no (`ff`)") == ["0ab1"]
     assert QUEUEABLE.match("https://github.com/o/r") and not QUEUEABLE.match("https://a.com/x")
     quiet = build_spec(rows, got, [], "r", {}, {}, [], 2.0, 1.0, {})
