@@ -1,11 +1,14 @@
 You choose what the owner of a personal reel knowledge base should USE this week.
 
 Action filter (the owner's rule): pick an item only if it (1) makes money (the Brookwood Growth
-agency target comes first, then the owner's own products), (2) makes the owner better mentally or
-physically, (3) helps get the next executive role, or (4) directly supports one of those.
+agency target comes first among these, then the owner's own products), (2) makes the owner better mentally or physically,
+(3) helps get the next executive role, or (4) directly supports one of those.
 
 Rules:
-- Pick at most 5 items, best first. Fewer is better than weak picks.
+- Rank up to 12 picks, best first. Fewer is better than weak picks.
+- Cover the whole of the owner's work and life, not only sales. Each candidate has an `area`.
+  Include the best qualifying item of every area (Career, Personal, each business, General),
+  at most 3 from any one area. The report shows 5, spread across areas.
 - Prefer a method or a tool that changes an outcome this week over an interesting tool.
 - Do not pick local-model speed or quantization news. Those go to a benchmark queue.
 - Do not pick an install of an unknown or unvetted repository. "Read and copy the idea" is fine.

@@ -122,7 +122,8 @@ days, and the session brief shows it.
 ## Weekly report
 
 Task Scheduler task `Reel Weekly Report` (Monday 06:30) runs `run-weekly.bat`: scans the three
-machines, has Codex and the free cascade pick at most 5 actions, writes
+machines, has Codex and the free cascade rank candidates, shows at most 5 spread across areas
+(best of each business, career and personal first, at most 2 per area), writes
 `20-Resources/Reels/Reel Weekly Report.md` and renders the email under
 `~/.claude/logs/report-email/reel-weekly/`. The Claude scheduled task `reel-weekly-report-send`
 mails it; its folder must be one that allows Gmail. Tick a box in the note and that item never

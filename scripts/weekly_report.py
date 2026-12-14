@@ -11,6 +11,7 @@ Usage: python scripts/weekly_report.py [--no-llm] [--no-scan] [--queue-missed] [
 Spec: docs/superpowers/specs/2026-12-13-weekly-reel-report-design.md
 """
 
+import itertools
 import json
 import os
 import re
@@ -34,13 +35,17 @@ SCANNER = ROOT / "scripts" / "machine_scan.py"
 OUTBOX = HOME / ".claude" / "logs" / "report-email" / "reel-weekly"
 NOTE = VAULT / "20-Resources" / "Reels" / "Reel Weekly Report.md"
 REMOTES = ("ibuytower", "jdg-tuf1")
-ACTIONABLE = ("try-now", "method", "comment-for-link")
+ACTIONABLE = ("try-now", "method", "comment-for-link", "career", "personal")
+# not every week's work is sales: these two verdicts are their own areas of the report
+OWN_AREAS = {"career": "Career", "personal": "Personal"}
 # where a reel counts as used: notes the owner works from, not audits or digests
 WORKING = ("11-Projects", "12-Areas", "20-Resources/growth-briefs", "20-Resources/Decisions")
 NOT_WORK = re.compile(r"audit|triage|vetting|digest|index|hub|deep read|report", re.I)
 REPO = re.compile(r"github\.com/([\w.-]+/[\w.-]+?)(?:\.git)?(?=[/)\]\s>\"'#?,:]|$)", re.I)
-MAX_CANDIDATES = 60
+MAX_CANDIDATES = 100
 MAX_PICKS = 5
+MAX_BALLOT = 12  # a judge ranks more than the report shows, so areas can be spread
+PER_AREA = 2
 # local-model speed and quantization news goes to the model bench, not to the owner's week
 BENCH = re.compile(
     r"gguf|quanti[sz]|tok(?:ens)?/s|tokens per second|\bvram\b|llama\.cpp|exllama|\bvllm\b"
@@ -172,7 +177,8 @@ def note_info(note):
 
 def unusable(r, step):
     """Why a reel is not worth a slot in the owner's week, or None."""
-    if BENCH.search(f"{r['title']} {step}"):
+    # career and personal reels are never model news, whatever words their titles use
+    if r["verdict"] not in OWN_AREAS and BENCH.search(f"{r['title']} {step}"):
         return "bench"
     if PIPE.search(step):
         return "pipe"
@@ -207,7 +213,7 @@ def candidates(rows, done, used, decided, now):
     out = []
     for r in sorted(rows, key=lambda r: r["date"], reverse=True):
         fresh = r["date"] >= week and r["verdict"] in ACTIONABLE
-        open_try = r["date"] >= month and r["verdict"] in ("try-now", "method")
+        open_try = r["date"] >= month and r["verdict"] in ("try-now", "method", *OWN_AREAS)
         if not (fresh or open_try) or r["id"] in done or r["note"] in used:
             continue
         if r["note"] in decided or r["id"] in decided:
@@ -243,13 +249,49 @@ def parse_picks(text, valid):
             words = {k: plain(p.get(k, "")) for k in ("action", "why", "where")}
             out.append(words | {"id": p["id"]})
     # a ballot with entries but no usable one is a failed judge, not a quiet week
-    return None if picks and not out else out[:MAX_PICKS]
+    return None if picks and not out else out[:MAX_BALLOT]
+
+
+def areas_of(r):
+    """The parts of the owner's life a review row lands in, never taken from a model."""
+    if r["verdict"] in OWN_AREAS:
+        return [OWN_AREAS[r["verdict"]]]
+    names = [b.strip() for b in r["businesses"].split(",")]
+    return [b for b in names if b.strip("-")] or ["General"]
+
+
+def where(r, said):
+    """The card's label: the row's own areas, or the judge's words for an untagged reel."""
+    areas = areas_of(r)
+    return said if areas == ["General"] and said else ", ".join(areas)
+
+
+def summary(note):
+    body = read(VAULT / "20-Resources" / "Reels" / f"{note}.md")
+    m = re.search(r"^## Summary\s*\n(.+)$", body, re.M)
+    return m.group(1).strip() if m else ""
+
+
+def brief(note):
+    """What the judges read about a reel: its first step, or its summary when it has none."""
+    step = note_info(note)[0]
+    return summary(note) if not step or step.lower().startswith("none") else step
+
+
+def by_area(cands):
+    """Areas take turns, so the candidate cap can never cut a whole area."""
+    queues = {}
+    for r in cands:
+        for name in areas_of(r):
+            queues.setdefault(name, []).append(r)
+    turns = itertools.zip_longest(*queues.values())
+    return list({r["id"]: r for turn in turns for r in turn if r is not None}.values())
 
 
 def pack(cands):
     lines = []
-    for r in cands[:MAX_CANDIDATES]:
-        step = note_info(r["note"])[0]
+    for r in by_area(cands)[:MAX_CANDIDATES]:
+        step = brief(r["note"])
         lines.append(
             json.dumps(
                 {
@@ -257,6 +299,7 @@ def pack(cands):
                     "date": r["date"],
                     "title": r["title"],
                     "verdict": r["verdict"],
+                    "area": ", ".join(areas_of(r)),
                     "businesses": r["businesses"],
                     "first_step": step[:240],
                 },
@@ -296,8 +339,35 @@ def merge(ballots):
             m = merged.setdefault(p["id"], {**p, "judges": [], "rank": 0})
             m["judges"].append(judge)
             m["rank"] += rank
-    order = sorted(merged.values(), key=lambda m: (-len(m["judges"]), m["rank"] / len(m["judges"])))
-    return order[:MAX_PICKS]
+    return sorted(merged.values(), key=lambda m: (-len(m["judges"]), m["rank"] / len(m["judges"])))
+
+
+def spread(ranked, areas):
+    """Every area's best pick first, then the rest, at most PER_AREA from one area."""
+    slots = {}
+
+    def place(p, cap, seen):
+        # a reel tied to two areas moves over when that makes room for another
+        for name in areas[p["id"]]:
+            if name in seen:
+                continue
+            seen.add(name)
+            held = slots.setdefault(name, [])
+            if len(held) < cap:
+                held.append(p)
+                return True
+            for i, other in enumerate(held):
+                if place(other, cap, seen):
+                    held[i] = p
+                    return True
+        return False
+
+    chosen = []
+    for cap in range(1, PER_AREA + 1):
+        for p in ranked:
+            if len(chosen) < MAX_PICKS and p not in chosen and place(p, cap, set()):
+                chosen.append(p)
+    return [p for p in ranked if p in chosen]
 
 
 def pick(cands):
@@ -308,7 +378,8 @@ def pick(cands):
     text, rung = ask_free(prompt)
     free = parse_picks(text, valid)
     judges = [name for name, got in (("Codex", codex), (rung, free)) if got is not None]
-    return merge({"Codex": codex, "Free": free}), " and ".join(judges)
+    areas = {r["id"]: areas_of(r) for r in cands}
+    return spread(merge({"Codex": codex, "Free": free}), areas), " and ".join(judges)
 
 
 def new_repos(rows, scans, now):
@@ -323,15 +394,20 @@ def new_repos(rows, scans, now):
     for s in scans:
         for repo in s.get("repos", []):
             have.setdefault(repo, set()).add(s.get("host", "?"))
-    out = {}
+    out, projects = {}, {}
     for r in rows:
-        if r["date"] >= week and r["verdict"] != "skip" and not BENCH.search(r["title"]):
+        mine = r["businesses"].strip("- ")
+        tied = mine or r["verdict"] in OWN_AREAS
+        if tied and r["date"] >= week and r["verdict"] != "skip" and not BENCH.search(r["title"]):
             for repo in note_info(r["note"])[1]:
                 v = grades.get(repo, {})
+                names = projects.setdefault(repo, {})
+                names[", ".join(areas_of(r))] = None
                 out[repo] = {
                     "grade": v.get("grade", "not vetted"),
                     "stars": v.get("stars"),
                     "installed": sorted(have.get(repo, [])),
+                    "for": ", ".join(names),
                 }
     order = {"clear": 0, "own": 0, "review": 1, "not vetted": 2, "caution": 3, "gone": 4}
     return dict(
@@ -353,7 +429,7 @@ def build_spec(rows, cands, picks, rung, repos, missed, failed, metric, prev_met
             "url": source_url(by_id[p["id"]]["note"]),
             "action": p["action"],
             "why": p["why"],
-            "where": p["where"],
+            "where": where(by_id[p["id"]], p["where"]),
             "agreed": "both" if len(p.get("judges", [])) > 1 else "".join(p.get("judges", [])),
         }
         for p in picks
@@ -385,6 +461,7 @@ def build_spec(rows, cands, picks, rung, repos, missed, failed, metric, prev_met
                 "url": f"https://github.com/{name}",
                 "why": f"vetting: {i['grade']}"
                 + (f", {i['stars']} stars" if i["stars"] is not None else "")
+                + (f", from a reel tagged {i['for']}" if i.get("for") else "")
                 + (f", already on {', '.join(i['installed'])}" if i["installed"] else ""),
             }
             for name, i in repos.items()
@@ -624,6 +701,31 @@ def test():
     assert screen(got, {})[0] == got
     both = merge({"Codex": [{"id": "a"}, {"id": "b"}], "Free": [{"id": "c"}, {"id": "b"}]})
     assert [p["id"] for p in both] == ["b", "a", "c"] and both[0]["judges"] == ["Codex", "Free"]
+    ranked = merge({"Codex": [{"id": str(i)} for i in range(8)]})
+    areas = dict(zip("01234567", ["B"] * 5 + ["Career", "Personal", "B"], strict=True))
+    got_ids = [p["id"] for p in spread(ranked, {k: [v] for k, v in areas.items()})]
+    assert got_ids == ["0", "1", "5", "6"], got_ids
+    mixed = {"0": "B", "1": "A", "2": "B", "3": "B", "4": "C", "5": "A"}
+    kept = spread(merge({"Codex": [{"id": i} for i in mixed]}), {k: [v] for k, v in mixed.items()})
+    two = {"0": ["A"], "1": ["A"], "2": ["A", "B"]}
+    assert len(spread(merge({"Codex": [{"id": i} for i in two]}), two)) == 3
+    two = {"0": ["A", "B"], "1": ["A"], "2": ["A"], "3": ["C"]}
+    assert len(spread(merge({"Codex": [{"id": i} for i in two]}), two)) == 4
+    two = {"0": ["B"], "1": ["A", "B"], "2": ["C"], "3": ["A"], "4": ["A"]}
+    assert len(spread(merge({"Codex": [{"id": i} for i in two]}), two)) == 5
+    talk = row("y", "2026-12-12", "career", "talk") | {"title": "GPU leadership interview"}
+    assert unusable(talk, "None") is None
+    assert unusable(talk | {"verdict": "method"}, "None") == "bench"
+    assert [p["id"] for p in kept] == ["0", "1", "2", "4", "5"]
+    assert areas_of(row("p", "2026-12-12", "personal", "n")) == ["Personal"]
+    assert areas_of(row("q", "2026-12-12", "method", "n") | {"businesses": ""}) == ["General"]
+    many = [row(str(i), "2026-12-12", "try-now", "n") for i in range(MAX_CANDIDATES)]
+    many.append(row("late", "2026-12-01", "career", "n"))
+    assert by_area(many)[1]["id"] == "late"
+    second = row("s", "2026-12-01", "method", "n") | {"businesses": "X, Z"}
+    assert by_area([*many, second]).index(second) < 3 and len(by_area([second])) == 1
+    loose = row("u", "2026-12-12", "method", "n") | {"businesses": ""}
+    assert where(loose, "Sales") == "Sales" and where(talk, "Sales") == "Career"
     assert TICKED.findall("- [x] act - [t](u) (`0ab1`)\n- [ ] no (`ff`)") == ["0ab1"]
     assert QUEUEABLE.match("https://github.com/o/r") and not QUEUEABLE.match("https://a.com/x")
     quiet = build_spec(rows, got, [], "r", {}, {}, [], 2.0, 1.0, {})
