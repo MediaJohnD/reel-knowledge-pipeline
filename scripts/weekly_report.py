@@ -11,6 +11,7 @@ Usage: python scripts/weekly_report.py [--no-llm] [--no-scan] [--queue-missed] [
 Spec: docs/superpowers/specs/2026-12-13-weekly-reel-report-design.md
 """
 
+import collections
 import itertools
 import json
 import os
@@ -177,7 +178,9 @@ def note_info(note):
 
 def unusable(r, step, about=""):
     """Why a reel is not worth a slot in the owner's week, or None."""
-    if BENCH.search(f"{r['title']} {step}") or len(BENCH.findall(about)) > 1:
+    if BENCH.search(f"{r['title']} {step}") or (
+        r["verdict"] not in OWN_AREAS and len(BENCH.findall(about)) > 1
+    ):
         return "bench"
     if PIPE.search(step):
         return "pipe"
@@ -337,8 +340,9 @@ def merge(ballots):
 def spread(ranked, areas):
     """Best pick of every area first, then the rest, at most PER_AREA from one area."""
     used, first, rest = {}, [], []
+    demand = collections.Counter(name for p in ranked for name in areas[p["id"]])
     for p in ranked:
-        a = min(areas[p["id"]], key=lambda name: used.get(name, 0))
+        a = min(areas[p["id"]], key=lambda name: (used.get(name, 0), demand[name]))
         used[a] = used.get(a, 0) + 1
         if used[a] <= PER_AREA:
             (first if used[a] == 1 else rest).append(p)
@@ -689,6 +693,10 @@ def test():
     kept = spread(merge({"Codex": [{"id": i} for i in mixed]}), {k: [v] for k, v in mixed.items()})
     two = {"0": ["A"], "1": ["A"], "2": ["A", "B"]}
     assert len(spread(merge({"Codex": [{"id": i} for i in two]}), two)) == 3
+    two = {"0": ["A", "B"], "1": ["A"], "2": ["A"], "3": ["C"]}
+    assert len(spread(merge({"Codex": [{"id": i} for i in two]}), two)) == 4
+    talk = row("y", "2026-12-12", "career", "talk")
+    assert unusable(talk, "None", "GPU roles: explain GPU use") is None
     assert [p["id"] for p in kept] == ["0", "1", "2", "4", "5"]
     assert areas_of(row("p", "2026-12-12", "personal", "n")) == ["Personal"]
     assert areas_of(row("q", "2026-12-12", "method", "n") | {"businesses": ""}) == ["General"]
