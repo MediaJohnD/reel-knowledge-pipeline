@@ -88,7 +88,8 @@ _NO_MEDIA_RE = re.compile(
 # A Facebook share link that redirects to a Marketplace listing: there is no
 # post to fetch, and every retry gets the same redirect.
 _MARKETPLACE_RE = re.compile(
-    r"unsupported url: https://(?:www\.)?facebook\.com/marketplace/", re.IGNORECASE
+    r"unsupported url: https://(?:www\.)?facebook\.com/(?:marketplace/|login/\?next=%2fmarketplace)",
+    re.IGNORECASE,
 )
 
 
