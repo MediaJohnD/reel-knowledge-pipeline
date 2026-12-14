@@ -119,6 +119,15 @@ Both notes are read-only toward the reel notes. Run either by hand with no flags
 force a fresh run. If a run misses, the Loop Digest marks that audit STALE at 45
 days, and the session brief shows it.
 
+## Weekly report
+
+Task Scheduler task `Reel Weekly Report` (Monday 06:30) runs `run-weekly.bat`: scans the three
+machines, has Codex and the free cascade pick at most 5 actions, writes
+`20-Resources/Reels/Reel Weekly Report.md` and renders the email under
+`~/.claude/logs/report-email/reel-weekly/`. The Claude scheduled task `reel-weekly-report-send`
+mails it; its folder must be one that allows Gmail. Tick a box in the note and that item never
+returns. Run by hand: `uv run python scripts/weekly_report.py` (`--no-llm`, `--no-scan`).
+
 ## Ingesting content
 
 **Queue file (manual paste):** append one URL per line to

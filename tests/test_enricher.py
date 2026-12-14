@@ -63,10 +63,12 @@ def test_enrich_uses_transcript_prompt_for_media_content(tmp_path):
         return httpx.Response(
             200,
             json={
-                "message": {"content": '{"title": "T", "summary": "S", "tags": [], '
-                '"tools_mentioned": [], "key_takeaways": [], "high_signal": false, '
-                '"skill_candidate_reason": null}'
-            }},
+                "message": {
+                    "content": '{"title": "T", "summary": "S", "tags": [], '
+                    '"tools_mentioned": [], "key_takeaways": [], "high_signal": false, '
+                    '"skill_candidate_reason": null}'
+                }
+            },
         )
 
     respx.post("http://localhost:11434/api/chat").mock(side_effect=capture)
@@ -114,10 +116,12 @@ def test_enrich_uses_text_capture_prompt_for_text_content(tmp_path):
         return httpx.Response(
             200,
             json={
-                "message": {"content": '{"title": "T", "summary": "S", "tags": [], '
-                '"tools_mentioned": [], "key_takeaways": [], "high_signal": false, '
-                '"skill_candidate_reason": null}'
-            }},
+                "message": {
+                    "content": '{"title": "T", "summary": "S", "tags": [], '
+                    '"tools_mentioned": [], "key_takeaways": [], "high_signal": false, '
+                    '"skill_candidate_reason": null}'
+                }
+            },
         )
 
     respx.post("http://localhost:11434/api/chat").mock(side_effect=capture)

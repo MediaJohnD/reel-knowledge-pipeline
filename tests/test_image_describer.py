@@ -40,7 +40,9 @@ def test_describe_calls_ollama_vision_and_returns_transcript(tmp_path):
 
     with respx.mock:
         respx.post("http://localhost:11434/api/chat").mock(
-            return_value=httpx.Response(200, json={"message": {"content": "A screenshot of a tweet about AI."}})
+            return_value=httpx.Response(
+                200, json={"message": {"content": "A screenshot of a tweet about AI."}}
+            )
         )
         result = LlmImageDescriber(settings).describe([image_path], "cid1")
 
@@ -66,7 +68,9 @@ def test_describe_uses_image_description_provider_override_when_text_provider_la
 
     with respx.mock:
         respx.post("http://localhost:11434/api/chat").mock(
-            return_value=httpx.Response(200, json={"message": {"content": "described via ollama override"}})
+            return_value=httpx.Response(
+                200, json={"message": {"content": "described via ollama override"}}
+            )
         )
         result = LlmImageDescriber(settings).describe([image_path], "cid-override")
 
@@ -311,7 +315,9 @@ def test_describe_splits_a_carousel_that_exceeds_the_per_call_image_cap(tmp_path
     batch_sizes = [len(json.loads(c.request.content)["messages"][0]["images"]) for c in route.calls]
     assert batch_sizes == [3, 3, 1]
     # Every image is sent exactly once, in the post's original order.
-    sent = [img for c in route.calls for img in json.loads(c.request.content)["messages"][0]["images"]]
+    sent = [
+        img for c in route.calls for img in json.loads(c.request.content)["messages"][0]["images"]
+    ]
     assert len(sent) == 7
     assert len(set(sent)) == 7
     for text in ("first three", "second three", "last one"):
