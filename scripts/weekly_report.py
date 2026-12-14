@@ -11,6 +11,7 @@ Usage: python scripts/weekly_report.py [--no-llm] [--no-scan] [--queue-missed] [
 Spec: docs/superpowers/specs/2026-12-13-weekly-reel-report-design.md
 """
 
+import itertools
 import json
 import os
 import re
@@ -174,9 +175,9 @@ def note_info(note):
     return (m.group(1).strip() if m else ""), sorted({r.lower() for r in REPO.findall(body)})
 
 
-def unusable(r, step):
+def unusable(r, step, about=""):
     """Why a reel is not worth a slot in the owner's week, or None."""
-    if BENCH.search(f"{r['title']} {step}"):
+    if BENCH.search(f"{r['title']} {step} {about}"):
         return "bench"
     if PIPE.search(step):
         return "pipe"
@@ -185,11 +186,11 @@ def unusable(r, step):
     return None
 
 
-def screen(cands, steps):
+def screen(cands, steps, about=None):
     """-> (usable candidates, {reason: count} of the dropped ones)."""
     keep, dropped = [], {}
     for r in cands:
-        why = unusable(r, steps.get(r["id"], ""))
+        why = unusable(r, steps.get(r["id"], ""), (about or {}).get(r["id"], ""))
         if why:
             dropped[why] = dropped.get(why, 0) + 1
         else:
@@ -264,12 +265,25 @@ def summary(note):
     return m.group(1).strip() if m else ""
 
 
+def brief(note):
+    """What the judges read about a reel: its first step, or its summary when it has none."""
+    step = note_info(note)[0]
+    return summary(note) if not step or step.lower().startswith("none") else step
+
+
+def by_area(cands):
+    """Areas take turns, so the candidate cap can never cut a whole area."""
+    queues = {}
+    for r in cands:
+        queues.setdefault(area(r), []).append(r)
+    turns = itertools.zip_longest(*queues.values())
+    return [r for turn in turns for r in turn if r is not None]
+
+
 def pack(cands):
     lines = []
-    for r in cands[:MAX_CANDIDATES]:
-        step = note_info(r["note"])[0]
-        if not step or step.lower().startswith("none"):
-            step = summary(r["note"])
+    for r in by_area(cands)[:MAX_CANDIDATES]:
+        step = brief(r["note"])
         lines.append(
             json.dumps(
                 {
@@ -356,18 +370,20 @@ def new_repos(rows, scans, now):
     for s in scans:
         for repo in s.get("repos", []):
             have.setdefault(repo, set()).add(s.get("host", "?"))
-    out = {}
+    out, projects = {}, {}
     for r in rows:
         mine = r["businesses"].strip("- ")
         tied = mine or r["verdict"] in OWN_AREAS
         if tied and r["date"] >= week and r["verdict"] != "skip" and not BENCH.search(r["title"]):
             for repo in note_info(r["note"])[1]:
                 v = grades.get(repo, {})
+                names = projects.setdefault(repo, {})
+                names[area(r) if r["verdict"] in OWN_AREAS else mine] = None
                 out[repo] = {
                     "grade": v.get("grade", "not vetted"),
                     "stars": v.get("stars"),
                     "installed": sorted(have.get(repo, [])),
-                    "for": area(r) if r["verdict"] in OWN_AREAS else mine,
+                    "for": ", ".join(names),
                 }
     order = {"clear": 0, "own": 0, "review": 1, "not vetted": 2, "caution": 3, "gone": 4}
     return dict(
@@ -548,7 +564,11 @@ def main(argv):
     done |= closed_ids()
     used = linked_slugs(VAULT)
     found = candidates(rows, done, used, decided_text(VAULT), now)
-    cands, dropped = screen(found, {r["id"]: note_info(r["note"])[0] for r in found})
+    cands, dropped = screen(
+        found,
+        {r["id"]: note_info(r["note"])[0] for r in found},
+        {r["id"]: brief(r["note"]) for r in found},
+    )
     if "--pack" in argv:
         Path(argv[argv.index("--pack") + 1]).write_text(
             PROMPT.read_text(encoding="utf-8") + pack(cands), encoding="utf-8"
@@ -670,6 +690,11 @@ def test():
     assert [p["id"] for p in kept] == ["0", "1", "2", "4", "5"]
     assert area(row("p", "2026-12-12", "personal", "n")) == "Personal"
     assert area(row("q", "2026-12-12", "method", "n") | {"businesses": ""}) == "General"
+    many = [row(str(i), "2026-12-12", "try-now", "n") for i in range(MAX_CANDIDATES)]
+    many.append(row("late", "2026-12-01", "career", "n"))
+    assert by_area(many)[1]["id"] == "late"
+    quant = row("z", "2026-12-12", "personal", "calm")
+    assert unusable(quant, "None", "A new GGUF quantization") == "bench"
     assert TICKED.findall("- [x] act - [t](u) (`0ab1`)\n- [ ] no (`ff`)") == ["0ab1"]
     assert QUEUEABLE.match("https://github.com/o/r") and not QUEUEABLE.match("https://a.com/x")
     quiet = build_spec(rows, got, [], "r", {}, {}, [], 2.0, 1.0, {})
