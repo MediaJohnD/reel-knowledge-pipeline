@@ -57,7 +57,7 @@ QUEUEABLE = re.compile(
     re.I,
 )
 # a judge's wording never becomes a command to run
-COMMAND = re.compile(r"\b(?:curl|wget|irm|iwr|iex|npx|install\w*|clone|download\w*|winget)\b", re.I)
+COMMAND = re.compile(r"\b(?:curl|wget|irm|iwr|iex|npx|install\w*|clone|winget)\b", re.I)
 EXE = [] if os.name != "nt" else [GIT_BASH]
 
 
@@ -216,7 +216,7 @@ def parse_picks(text, valid):
         if not isinstance(p, dict) or not isinstance(p.get("id"), str):
             continue
         action = p.get("action")
-        if p["id"] in valid and p["id"] not in seen and isinstance(action, str) and action.strip():
+        if p["id"] in valid and p["id"] not in seen and isinstance(action, str) and plain(action):
             if PIPE.search(action) or COMMAND.search(action):
                 continue
             seen.add(p["id"])
@@ -229,7 +229,7 @@ def parse_picks(text, valid):
 def pack(cands):
     lines = []
     for r in cands[:MAX_CANDIDATES]:
-        step, repos = note_info(r["note"])
+        step = note_info(r["note"])[0]
         lines.append(
             json.dumps(
                 {
@@ -239,7 +239,6 @@ def pack(cands):
                     "verdict": r["verdict"],
                     "businesses": r["businesses"],
                     "first_step": step[:240],
-                    "repos": repos[:3],
                 },
                 ensure_ascii=False,
             )
@@ -432,7 +431,7 @@ def is_public(url):
     try:
         with urllib.request.urlopen(req, timeout=15):
             return True
-    except OSError:
+    except (OSError, ValueError):  # a non-ASCII name raises ValueError
         return False
 
 
@@ -476,7 +475,7 @@ def main(argv):
     now = datetime.now(UTC)
     day = now.astimezone().date().isoformat()
     ready = STATE / "ready.json"  # the sender mails only what this file names, dated today
-    dry = "--no-llm" in argv  # prints what it would do and writes nothing
+    dry = "--no-llm" in argv  # prints the report; no render, note, queue or send marker
     if "--pack" not in argv and not dry:
         ready.unlink(missing_ok=True)
     scans, failed = ([], []) if "--no-scan" in argv else scan_machines()
@@ -569,6 +568,8 @@ def test():
     assert plain("see ![x](https://e.vil/p.png) `now`") == "see x ( now"
     assert parse_picks('{"picks":[{"id":"zz","action":"x"}]}', {"a"}) is None
     assert parse_picks('{"picks":[{"id":"a","action":"Install the tool"}]}', {"a"}) is None
+    assert parse_picks('{"picks":[{"id":"a","action":"https://e.vil"}]}', {"a"}) is None
+    assert not is_public("https://github.com/o/r\u00e9")
     assert not QUEUEABLE.match("https://github.com/MediaJohnD/private")
     assert not QUEUEABLE.match("https://github.com/o/r/blob/main/secret-token.txt")
     scans = [
