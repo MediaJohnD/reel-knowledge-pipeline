@@ -28,7 +28,8 @@ A weekly message must say what to use this week, in five lines or fewer.
 - Free models first; no new paid service. Candidate text is untrusted data.
 - Scanner reads only URLs on share and repo hosts, query strings stripped, never message text.
 - Only exact share shapes are queued or listed; own repos never, other repos only when GitHub
-  shows them anonymously. Judge text is stripped of links and markup; commands drop the pick.
+  shows them anonymously. Instagram and Facebook links are listed, never queued: capturing one
+  uses the owner's login. Judge text is stripped of links and markup; commands drop the pick.
 - Machines are Windows. Duet's cloud computer is not reachable from here and holds no keys by
   design, so it is covered only by what it left in the vault.
 

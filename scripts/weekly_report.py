@@ -420,6 +420,11 @@ def closed_ids():
     return seen | new
 
 
+def auto_queue(url):
+    """False for login-walled posts: capturing one uses the owner's session, so he decides."""
+    return not re.search(r"(?:instagram|facebook)\.com/", url, re.I)
+
+
 def is_public(url):
     """False for a repo GitHub will not show anonymously: its name never goes further."""
     m = re.search(r"github\.com/([\w.-]+/[\w.-]+)$", url, re.I)
@@ -451,7 +456,7 @@ def shareable(missed):
 
 def queue_missed(missed, day):
     """Register pasted links the pipeline never saw, through the queue's own lock."""
-    urls = list(missed)
+    urls = [u for u in missed if auto_queue(u)]
     if not urls:
         return
     from reel_pipeline.config import load_settings
@@ -569,6 +574,8 @@ def test():
     assert parse_picks('{"picks":[{"id":"zz","action":"x"}]}', {"a"}) is None
     assert parse_picks('{"picks":[{"id":"a","action":"Install the tool"}]}', {"a"}) is None
     assert parse_picks('{"picks":[{"id":"a","action":"https://e.vil"}]}', {"a"}) is None
+    assert auto_queue("https://youtu.be/abcdefgh")
+    assert not auto_queue("https://www.instagram.com/p/x")
     assert not is_public("https://github.com/o/r\u00e9")
     assert not QUEUEABLE.match("https://github.com/MediaJohnD/private")
     assert not QUEUEABLE.match("https://github.com/o/r/blob/main/secret-token.txt")
