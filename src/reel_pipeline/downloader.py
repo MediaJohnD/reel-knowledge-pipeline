@@ -85,13 +85,23 @@ _NO_MEDIA_RE = re.compile(
 )
 
 
+# A Facebook share link that redirects to a Marketplace listing: there is no
+# post to fetch, and every retry gets the same redirect.
+_MARKETPLACE_RE = re.compile(
+    r"unsupported url: https://(?:www\.)?facebook\.com/marketplace/", re.IGNORECASE
+)
+
+
 def _yt_dlp_error(message: str, cause: Exception) -> DownloadError:
     full = f"{message}: {cause}"
+    if _MARKETPLACE_RE.search(str(cause)):
+        return PostUnavailableError(full)
     return NoMediaError(full) if _NO_MEDIA_RE.search(str(cause)) else DownloadError(full)
 
 
 class PostUnavailableError(DownloadError):
-    """Instagram's API said the post itself is gone (deleted, or its account removed).
+    """The post can never be fetched: Instagram says it is gone, or the link is a
+    Facebook Marketplace listing.
 
     Waiting can't bring it back, so the worker parks the item instead of retrying.
     """
