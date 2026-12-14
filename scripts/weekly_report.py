@@ -532,6 +532,9 @@ def main(argv):
     prev = next((h["metric"] for h in reversed(past) if h.get("date") != day), None)
     picks, rung = ([], "none (--no-llm)") if dry else pick(cands)
     repos = public_repos(new_repos(rows, scans, now))
+    # judging takes minutes: a box ticked meanwhile must survive the rewrite of the note
+    closed = closed_ids()
+    picks = [p for p in picks if p["id"] not in closed]
     spec = build_spec(rows, cands, picks, rung, repos, missed, failed, metric, prev, dropped)
     if queued := queued_this_week(now):
         spec["numbers"].append(f"{queued} pasted links were queued for capture this week.")
