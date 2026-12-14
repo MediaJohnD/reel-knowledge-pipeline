@@ -44,7 +44,7 @@ MAX_PICKS = 5
 # local-model speed and quantization news goes to the model bench, not to the owner's week
 BENCH = re.compile(
     r"gguf|quanti[sz]|tok(?:ens)?/s|tokens per second|\bvram\b|llama\.cpp|exllama|\bvllm\b"
-    r"|\bmlx\b|\bi?q[2-8]_|\blocal (?:llm|model|inference)|\bgpu\b|\blocally\b",
+    r"|\bmlx\b|\bi?q[2-8]_|\blocal (?:llm|model|inference)|\bgpu\b",
     re.I,
 )
 # never suggest piping a downloaded script into a shell

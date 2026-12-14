@@ -36,7 +36,7 @@ A weekly message must say what to use this week, in five lines or fewer.
 ## Approaches
 
 1. **Script in this repo, rendered files, separate sender (picked).** Testable code, reuses the
-   review digest, repo vetting and `report-email.py`; sending stays outside the project that
+   review digest, repo vetting and `scripts/weekly_email.py`; sending stays outside the project that
    reads web content. Cost: two schedules.
 2. A scheduled agent prompt that reads the vault and writes the email. Least code, but it gives an
    agent with Gmail access a week of untrusted text, and nothing is testable.

@@ -8,7 +8,7 @@
 **Architecture:** A script in this repo joins a three-machine scan with the review digest, has two
 judges pick, and renders files. A separate scheduled task sends them.
 
-**Tech Stack:** Python 3.12 standard library, `free-llm`, `codex exec`, `report-email.py`, Task
+**Tech Stack:** Python 3.12 standard library, `free-llm`, `codex exec`, `scripts/weekly_email.py`, Task
 Scheduler.
 
 **Spec:** `docs/superpowers/specs/2026-12-13-weekly-reel-report-design.md`
