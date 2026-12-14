@@ -11,7 +11,6 @@ Usage: python scripts/weekly_report.py [--no-llm] [--no-scan] [--queue-missed] [
 Spec: docs/superpowers/specs/2026-12-13-weekly-reel-report-design.md
 """
 
-import collections
 import itertools
 import json
 import os
@@ -178,9 +177,8 @@ def note_info(note):
 
 def unusable(r, step, about=""):
     """Why a reel is not worth a slot in the owner's week, or None."""
-    if BENCH.search(f"{r['title']} {step}") or (
-        r["verdict"] not in OWN_AREAS and len(BENCH.findall(about)) > 1
-    ):
+    news = r["verdict"] not in OWN_AREAS and len(BENCH.findall(about)) > 1
+    if news or BENCH.search(f"{r['title']} {step}"):
         return "bench"
     if PIPE.search(step):
         return "pipe"
@@ -338,16 +336,31 @@ def merge(ballots):
 
 
 def spread(ranked, areas):
-    """Best pick of every area first, then the rest, at most PER_AREA from one area."""
-    used, first, rest = {}, [], []
-    demand = collections.Counter(name for p in ranked for name in areas[p["id"]])
-    for p in ranked:
-        a = min(areas[p["id"]], key=lambda name: (used.get(name, 0), demand[name]))
-        used[a] = used.get(a, 0) + 1
-        if used[a] <= PER_AREA:
-            (first if used[a] == 1 else rest).append(p)
-    chosen = {p["id"] for p in (first + rest)[:MAX_PICKS]}
-    return [p for p in ranked if p["id"] in chosen]
+    """Every area's best pick first, then the rest, at most PER_AREA from one area."""
+    slots = {}
+
+    def place(p, cap, seen):
+        # a reel tied to two areas moves over when that makes room for another
+        for name in areas[p["id"]]:
+            if name in seen:
+                continue
+            seen.add(name)
+            held = slots.setdefault(name, [])
+            if len(held) < cap:
+                held.append(p)
+                return True
+            for i, other in enumerate(held):
+                if place(other, cap, seen):
+                    held[i] = p
+                    return True
+        return False
+
+    chosen = []
+    for cap in range(1, PER_AREA + 1):
+        for p in ranked:
+            if len(chosen) < MAX_PICKS and p not in chosen and place(p, cap, set()):
+                chosen.append(p)
+    return [p for p in ranked if p in chosen]
 
 
 def pick(cands):
@@ -695,6 +708,8 @@ def test():
     assert len(spread(merge({"Codex": [{"id": i} for i in two]}), two)) == 3
     two = {"0": ["A", "B"], "1": ["A"], "2": ["A"], "3": ["C"]}
     assert len(spread(merge({"Codex": [{"id": i} for i in two]}), two)) == 4
+    two = {"0": ["B"], "1": ["A", "B"], "2": ["C"], "3": ["A"], "4": ["A"]}
+    assert len(spread(merge({"Codex": [{"id": i} for i in two]}), two)) == 5
     talk = row("y", "2026-12-12", "career", "talk")
     assert unusable(talk, "None", "GPU roles: explain GPU use") is None
     assert [p["id"] for p in kept] == ["0", "1", "2", "4", "5"]
@@ -703,7 +718,7 @@ def test():
     many = [row(str(i), "2026-12-12", "try-now", "n") for i in range(MAX_CANDIDATES)]
     many.append(row("late", "2026-12-01", "career", "n"))
     assert by_area(many)[1]["id"] == "late"
-    quant = row("z", "2026-12-12", "personal", "calm")
+    quant = row("z", "2026-12-12", "method", "calm")
     assert unusable(quant, "None", "A new GGUF quantization") == "bench"
     assert unusable(quant, "None", "Captions reels. A GPU is optional.") is None
     assert TICKED.findall("- [x] act - [t](u) (`0ab1`)\n- [ ] no (`ff`)") == ["0ab1"]
