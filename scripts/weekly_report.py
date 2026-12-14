@@ -177,8 +177,9 @@ def note_info(note):
 
 def unusable(r, step, about=""):
     """Why a reel is not worth a slot in the owner's week, or None."""
-    news = r["verdict"] not in OWN_AREAS and len(BENCH.findall(about)) > 1
-    if news or BENCH.search(f"{r['title']} {step}"):
+    # career and personal reels are never model news, whatever words they use
+    news = BENCH.search(f"{r['title']} {step}") or len(BENCH.findall(about)) > 1
+    if news and r["verdict"] not in OWN_AREAS:
         return "bench"
     if PIPE.search(step):
         return "pipe"
@@ -712,6 +713,7 @@ def test():
     assert len(spread(merge({"Codex": [{"id": i} for i in two]}), two)) == 5
     talk = row("y", "2026-12-12", "career", "talk")
     assert unusable(talk, "None", "GPU roles: explain GPU use") is None
+    assert unusable(talk | {"title": "GPU leadership interview"}, "None") is None
     assert [p["id"] for p in kept] == ["0", "1", "2", "4", "5"]
     assert areas_of(row("p", "2026-12-12", "personal", "n")) == ["Personal"]
     assert areas_of(row("q", "2026-12-12", "method", "n") | {"businesses": ""}) == ["General"]
