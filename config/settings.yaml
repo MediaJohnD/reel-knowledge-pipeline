@@ -359,6 +359,29 @@ comment_gate:
   max_button_presses: 2
   reply_keyword: true             # type the reel's keyword back once when the bot asks (2026-10-02)
 
+# Frame, on-screen text and editing analysis for videos (visual_analysis.py,
+# added 2026-12-15, ideas adapted from claude-eyes, MIT). Runs fully on this
+# machine with ffmpeg on the CPU: a labelled contact sheet saved to the vault,
+# OCR of captions and on-screen text, cut detection and pacing (cuts per
+# minute, shot lengths, loudness, silence, colour palette). Nothing is
+# uploaded. OCR uses Windows' built-in OCR on Windows, else Tesseract if it is
+# on PATH, else it is skipped. A failure here never fails the item.
+visual:
+  enabled: true
+  fetch_video: true               # audio-only downloads fetch a 720p copy for the frames
+  max_duration_seconds: 600       # longer videos skip this step
+  ocr_backend: auto               # auto | windows | tesseract | none
+  ocr_fps: 1.0
+  ocr_max_frames: 40
+  sheet_frames: 12
+  sheet_columns: 4
+  sheet_tile_width: 240
+  attachments_subdir: _attachments/reel-frames
+  cut_threshold: 0.3              # scene score that always counts as a cut
+  cut_min_score: 0.08             # smaller spikes count when they stand out locally
+  cut_local_ratio: 4.0
+  min_shot_seconds: 0.25
+
 # Automatic disk/log housekeeping - runs at the top of every run_once() (so it
 # fires on every webhook hit / queue check, no separate cron job needed). Set
 # either value to 0 to keep everything forever instead of pruning.

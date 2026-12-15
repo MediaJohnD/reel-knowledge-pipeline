@@ -83,12 +83,23 @@ from reel_pipeline.text_fetcher import (
 )
 from reel_pipeline.transcriber import Transcriber, get_transcriber
 from reel_pipeline.validators import validate_url
+from reel_pipeline.visual_analysis import analyze_video, enrichment_block
 
 logger = get_logger(__name__)
 
 _CAPTION_MAX_CHARS = 3000
 # Below this, a media page's text is a login wall or a stub rather than the post.
 _MEDIA_TEXT_FALLBACK_MIN_CHARS = 200
+
+
+def _with_visual_text(transcript: TranscriptResult) -> TranscriptResult:
+    """What the enrichment model reads: the transcript plus the on-screen text
+    and editing summary, so tips shown only on screen reach the takeaways. The
+    note keeps them apart (a Visuals section), so this copy is never saved."""
+    if transcript.visual is None:
+        return transcript
+    text = f"{transcript.text}\n\n{enrichment_block(transcript.visual)}".strip()
+    return transcript.model_copy(update={"text": text})
 
 
 def describe_exc(exc: BaseException) -> str:
@@ -353,10 +364,13 @@ class WorkerPipeline:
                 record.status = ItemStatus.TRANSCRIBING
                 self.queue_manager.update_record(record)
                 media_paths = [Path(p) for p in download_result.media_paths]
+                videos: list[Path] = []
+                spoken_words: int | None = None
                 if download_result.media_type is MediaType.IMAGE:
                     transcript = self.image_describer.describe(media_paths, record.content_id)
                 else:
                     transcript = self._transcribe_media_paths(media_paths, record.content_id)
+                    spoken_words = len(transcript.text.split()) or None
                     videos = [p for p in media_paths if p.suffix.lower() in VIDEO_SUFFIXES]
                     fetch_video = getattr(self.downloader, "download_video", None)
                     if (
@@ -376,6 +390,15 @@ class WorkerPipeline:
                     caption = download_result.caption.strip()[:_CAPTION_MAX_CHARS]
                     transcript = transcript.model_copy(
                         update={"text": f"{transcript.text}\n\n[Post caption]\n{caption}".strip()}
+                    )
+                if download_result.media_type is not MediaType.IMAGE:
+                    transcript = self._add_visual_analysis(
+                        record.content_id,
+                        transcript,
+                        videos,
+                        media_retry_url,
+                        download_result.duration_seconds,
+                        spoken_words,
                     )
                 self._write_transcript_cache(record.content_id, transcript)
                 record.last_completed_stage = ItemStage.TRANSCRIBED
@@ -407,7 +430,7 @@ class WorkerPipeline:
             if enrichment is None:
                 record.status = ItemStatus.ENRICHING
                 self.queue_manager.update_record(record)
-                enrichment = self.enricher.enrich(transcript, record.url)
+                enrichment = self.enricher.enrich(_with_visual_text(transcript), record.url)
                 self._write_enrichment_cache(record.content_id, enrichment)
                 record.last_completed_stage = ItemStage.ENRICHED
                 log_context(
@@ -656,6 +679,50 @@ class WorkerPipeline:
             else:
                 reason = f"only {len(result.text.strip())} chars"
         raise type(cause)(f"{cause}; text capture fallback failed: {reason}") from cause
+
+    def _add_visual_analysis(
+        self,
+        content_id: str,
+        transcript: TranscriptResult,
+        videos: list[Path],
+        retry_url: str | None,
+        duration: float | None,
+        spoken_words: int | None,
+    ) -> TranscriptResult:
+        """Frames, on-screen text, cuts and pacing (visual_analysis.py). Optional:
+        any failure is logged and the item goes on with its transcript alone."""
+        cfg = self.settings.visual
+        if not cfg.enabled or (duration is not None and duration > cfg.max_duration_seconds):
+            return transcript
+        try:
+            if not videos:
+                fetch_video = getattr(self.downloader, "download_video", None)
+                if not (cfg.fetch_video and fetch_video and retry_url):
+                    return transcript
+                videos = [fetch_video(retry_url, content_id)]
+            analysis = analyze_video(
+                videos[0], self.settings.tmp_dir / content_id / "visual", cfg, spoken_words
+            )
+        except Exception as exc:  # noqa: BLE001 - optional stage, must never fail the item
+            log_context(
+                logger,
+                30,
+                "visual analysis skipped",
+                content_id=content_id,
+                error=describe_exc(exc),
+            )
+            return transcript
+        if analysis.duration_seconds > cfg.max_duration_seconds:
+            return transcript
+        log_context(
+            logger,
+            20,
+            "visual analysis done",
+            content_id=content_id,
+            cuts=len(analysis.cut_times),
+            on_screen_lines=len(analysis.on_screen_text),
+        )
+        return transcript.model_copy(update={"visual": analysis})
 
     def _cached_download_result(self, content_id: str) -> DownloadResult | None:
         """Returns a DownloadResult reconstructed from files still present in

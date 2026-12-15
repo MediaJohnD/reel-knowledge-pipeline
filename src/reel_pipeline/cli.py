@@ -196,6 +196,54 @@ def organize_vault_cmd() -> None:
         typer.echo("no duplicate notes found")
 
 
+@app.command("visual-preview")
+def visual_preview(
+    target: str = typer.Argument(
+        help="A video file, a reel URL, or an existing note (.md) whose source_url to use."
+    ),
+    out_dir: str = typer.Option(
+        "data/tmp/visual-preview", help="Where the frames and contact sheet go."
+    ),
+) -> None:
+    """Show the Visuals section a reel would get, without touching the queue,
+    state.json or the vault. For checking the analysis on reels already saved."""
+    import hashlib
+    from pathlib import Path
+
+    from reel_pipeline.downloader import get_downloader
+    from reel_pipeline.obsidian_writer import read_frontmatter, render_visuals
+    from reel_pipeline.validators import validate_url
+    from reel_pipeline.visual_analysis import analyze_video
+
+    settings = get_settings()
+    settings.ensure_directories()
+    source = target
+    if target.lower().endswith(".md"):
+        frontmatter = read_frontmatter(Path(target)) or {}
+        source = str(frontmatter.get("source_url") or "")
+        if not source:
+            typer.echo(f"no source_url in {target}", err=True)
+            raise typer.Exit(code=1)
+    key = hashlib.sha256(source.encode("utf-8")).hexdigest()[:12]
+    work = settings.resolve(out_dir) / key
+    if Path(source).is_file():
+        video = Path(source)
+    else:
+        if not validate_url(source, settings).ok:
+            typer.echo(f"not an allowed URL: {source}", err=True)
+            raise typer.Exit(code=1)
+        downloader = get_downloader(settings)
+        fetch_video = getattr(downloader, "download_video", None)
+        if fetch_video is None:
+            typer.echo("this downloader can't fetch video", err=True)
+            raise typer.Exit(code=1)
+        video = fetch_video(source, f"visual-preview-{key}")
+    analysis = analyze_video(video, work, settings.visual)
+    typer.echo(f"source: {source}")
+    typer.echo(f"contact sheet: {analysis.contact_sheet_path}")
+    typer.echo("\n".join(render_visuals(analysis, analysis.contact_sheet_path)))
+
+
 @app.command("serve-webhook")
 def serve_webhook() -> None:
     """Start the webhook ingestion server (blocking)."""
