@@ -701,7 +701,11 @@ class WorkerPipeline:
                     return transcript
                 videos = [fetch_video(retry_url, content_id)]
             analysis = analyze_video(
-                videos[0], self.settings.tmp_dir / content_id / "visual", cfg, spoken_words
+                videos[0],
+                self.settings.tmp_dir / content_id / "visual",
+                cfg,
+                spoken_words,
+                known_text=transcript.text,  # speech + post caption: checks OCR lines
             )
         except Exception as exc:  # noqa: BLE001 - optional stage, must never fail the item
             log_context(

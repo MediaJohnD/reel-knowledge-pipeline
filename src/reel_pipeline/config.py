@@ -188,10 +188,16 @@ class VisualConfig(BaseModel):
     # Longer videos (talks, podcasts) are skipped: the extra download and the
     # scan buy little for a 40-minute YouTube video.
     max_duration_seconds: float = 600
-    # Frames read for on-screen text: one per second, at most this many
-    # (spread evenly over a longer clip).
-    ocr_fps: float = 1.0
-    ocr_max_frames: int = 40
+    # Frames read for on-screen text: two per second (word-by-word captions
+    # change about that fast), at most this many (spread evenly over a longer
+    # clip).
+    ocr_fps: float = 2.0
+    ocr_max_frames: int = 90
+    # Also read a copy of each frame that keeps only near-white pixels, as dark
+    # text on white. Thin white captions over bright footage were missed
+    # without it (desktop trial, 2026-12-15). Doubles the OCR time.
+    ocr_white_text_pass: bool = True
+    ocr_white_level: int = 235
     # "auto" picks the Windows built-in OCR on Windows and Tesseract elsewhere
     # (if installed). "windows" | "tesseract" | "none".
     ocr_backend: str = "auto"
@@ -206,7 +212,8 @@ class VisualConfig(BaseModel):
     cut_threshold: float = 0.3
     cut_min_score: float = 0.08
     cut_local_ratio: float = 4.0
-    min_shot_seconds: float = 0.25
+    # Two cuts closer than this count once (a transition often scores twice).
+    min_shot_seconds: float = 0.5
 
 
 class DownloadConfig(BaseModel):

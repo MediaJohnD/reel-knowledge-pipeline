@@ -101,7 +101,11 @@ Every video note gets a `## Visuals` section above the transcript (added
 - a labelled contact sheet of 12 frames, saved to
   `_attachments/reel-frames/<content_id>.jpg` in the vault and embedded;
 - on-screen text with the time it first shows (captions, titles, code on
-  screen), read from about one frame a second;
+  screen), read from two frames a second, each also read as a copy that keeps
+  only near-white text (thin white captions over bright shots). A line is kept
+  when most of its words were said or are in the post's caption, or when it
+  stays on screen for over a second; misreads and word-by-word fragments are
+  dropped;
 - editing and pacing: cuts per minute, median, shortest and longest shot,
   share of shots under a second, cuts in the first 3 seconds, loudness
   (LUFS), silence share, spoken words per minute and the colour palette.
@@ -110,7 +114,9 @@ The on-screen text and the pacing summary are also passed to enrichment, so
 summaries and skills can use them. Frontmatter gains `cuts_per_minute` and
 `median_shot_seconds`.
 
-It all runs locally with ffmpeg on the CPU, so the GPU stays free. OCR uses
+For YouTube, where the normal download is audio only, one 720p copy with
+sound is fetched for this step. It all runs locally with ffmpeg on the CPU,
+so the GPU stays free. OCR uses
 Windows' built-in OCR (Microsoft, `Windows.Media.Ocr`) on Windows, or
 Tesseract (Apache-2.0, maintained under Google's GitHub org) where it is
 installed; RapidOCR is not used. If neither is there, the section says

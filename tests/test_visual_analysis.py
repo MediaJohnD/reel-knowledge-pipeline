@@ -151,6 +151,42 @@ def test_merge_ocr_drops_a_one_frame_fragment_but_keeps_a_one_frame_sentence():
     assert [i.text for i in items] == ["Link in bio for the template"]
 
 
+def test_spoken_words_screen_out_misreads():
+    """Lines from the Claude Code reel in the desktop trial (2026-12-15)."""
+    said = "Most people open Claude Code and say build me this. Ask Claude to explore first."
+    timed = [
+        (6.0, "Most people open\nO build ne this"),
+        (6.5, "bund me this\nresearch Md mt"),
+        (7.0, "build me this"),
+        (8.0, "Ask Claude to explore"),
+    ]
+    items, _ = va.merge_ocr(timed, known_text=said)
+    assert [i.text for i in items] == ["Most people open", "build me this", "Ask Claude to explore"]
+
+
+def test_text_that_stays_on_screen_is_kept_even_if_never_said():
+    timed = [(t / 2, "Best practices for agentic coding") for t in range(4)]
+    timed.append((2.0, "lone fragment here"))
+    items, _ = va.merge_ocr(timed, known_text="something else entirely was said")
+    assert [i.text for i in items] == ["Best practices for agentic coding"]
+
+
+def test_word_by_word_caption_keeps_its_fullest_reading_at_its_first_time():
+    said = "most people open claude code and say"
+    timed = [
+        (6.0, "Most people"),
+        (6.5, "Most people open"),
+        (7.0, "Most people open Claude Code"),
+        (12.0, "and say"),
+    ]
+    items, share = va.merge_ocr(timed, known_text=said)
+    assert [(i.time_seconds, i.text) for i in items] == [
+        (6.0, "Most people open Claude Code"),
+        (12.0, "and say"),
+    ]
+    assert share == 1.0
+
+
 def test_ocr_backend_choice(monkeypatch):
     found = {"tesseract": "/usr/bin/tesseract", "powershell": "C:/ps.exe"}
     monkeypatch.setattr(va.shutil, "which", lambda name: found.get(name))
@@ -294,6 +330,53 @@ def test_on_screen_text_is_read_with_tesseract(tmp_path):
     analysis = va.analyze_video(clip, tmp_path / "w", VisualConfig(ocr_backend="tesseract"))
     assert [i.text for i in analysis.on_screen_text] == ["Save this workflow"]
     assert analysis.ocr_backend == "tesseract"
+
+
+@needs_ffmpeg
+@pytest.mark.skipif(shutil.which("tesseract") is None, reason="tesseract not installed")
+def test_thin_white_captions_on_a_bright_shot_are_read(tmp_path):
+    """The camera-tips reel in the desktop trial lost these: thin white text
+    with a faint outline over a bright room. The white-text pass reads them."""
+    font = Path("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf")
+    if not font.is_file():
+        pytest.skip("no font to draw test text with")
+    clip = tmp_path / "bright.mp4"
+    caption = (
+        f"drawtext=fontfile={font}:text='{{}}':fontsize=44:fontcolor=white:borderw=1"
+        ":bordercolor=0x505050:x=(w-tw)/2:y={}"
+    )
+    subprocess.run(  # noqa: S603
+        [
+            "ffmpeg",
+            "-v",
+            "error",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=s=720x1280:d=2,boxblur=6,eq=brightness=0.3:contrast=0.6,"
+            + caption.format("This shot is on the", 820)
+            + ","
+            + caption.format("same plane.", 880),
+            "-pix_fmt",
+            "yuv420p",
+            str(clip),
+        ],
+        check=True,
+        timeout=60,
+    )
+    said = "this shot is on the same plane"
+    on = va.analyze_video(clip, tmp_path / "on", VisualConfig(ocr_backend="tesseract"), 7, said)
+    off = va.analyze_video(
+        clip,
+        tmp_path / "off",
+        VisualConfig(ocr_backend="tesseract", ocr_white_text_pass=False),
+        7,
+        said,
+    )
+    read = " ".join(i.text.lower() for i in on.on_screen_text)
+    assert "is on the" in read and "plane" in read
+    assert len(on.on_screen_text) > len(off.on_screen_text)
 
 
 # --- note ----------------------------------------------------------------------------

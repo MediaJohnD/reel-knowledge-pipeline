@@ -371,8 +371,10 @@ visual:
   fetch_video: true               # audio-only downloads fetch a 720p copy for the frames
   max_duration_seconds: 600       # longer videos skip this step
   ocr_backend: auto               # auto | windows | tesseract | none
-  ocr_fps: 1.0
-  ocr_max_frames: 40
+  ocr_fps: 2.0
+  ocr_max_frames: 90
+  ocr_white_text_pass: true       # also read near-white text isolated as dark on white
+  ocr_white_level: 235
   sheet_frames: 12
   sheet_columns: 4
   sheet_tile_width: 240
@@ -380,7 +382,7 @@ visual:
   cut_threshold: 0.3              # scene score that always counts as a cut
   cut_min_score: 0.08             # smaller spikes count when they stand out locally
   cut_local_ratio: 4.0
-  min_shot_seconds: 0.25
+  min_shot_seconds: 0.5           # closer cuts count once
 
 # Automatic disk/log housekeeping - runs at the top of every run_once() (so it
 # fires on every webhook hit / queue check, no separate cron job needed). Set

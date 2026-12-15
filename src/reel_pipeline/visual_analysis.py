@@ -341,33 +341,42 @@ def build_contact_sheet(
 
 def sample_frames(
     video_path: Path, out_dir: Path, duration: float, cfg: VisualConfig
-) -> list[tuple[float, Path]]:
-    """One frame per 1/ocr_fps seconds, at most ocr_max_frames, 720 px wide."""
+) -> list[tuple[float, list[Path]]]:
+    """One frame per 1/ocr_fps seconds, at most ocr_max_frames, scaled up to at
+    least 1080 px wide (small caption text reads better larger). With
+    `ocr_white_text_pass`, each frame also gets a copy that keeps only
+    near-white pixels as black on white, which lifts thin white captions off a
+    bright background. Returns each frame's time and its image paths."""
     out_dir.mkdir(parents=True, exist_ok=True)
-    for old in out_dir.glob("*.png"):
-        old.unlink()
+    for sub in ("frame", "white"):
+        (out_dir / sub).mkdir(exist_ok=True)
+        for old in (out_dir / sub).glob("*.png"):
+            old.unlink()
     rate = min(cfg.ocr_fps, cfg.ocr_max_frames / duration)
-    result = _run(
-        [
-            "ffmpeg",
-            "-v",
-            "error",
-            "-y",
-            "-i",
-            str(video_path),
-            "-an",
-            "-vf",
-            f"fps={rate:.6f},scale='min(720,iw)':-2",
-            "-frames:v",
-            str(cfg.ocr_max_frames),
-            str(out_dir / "%03d.png"),
-        ],
-        timeout=300,
-    )
-    frames = sorted(out_dir.glob("*.png"))
+    base = f"fps={rate:.6f},scale='if(lt(iw,1080),1080,iw)':-2:flags=lanczos"
+    count = str(cfg.ocr_max_frames)
+    frame_pattern = str(out_dir / "frame" / "%03d.png")
+    if cfg.ocr_white_text_pass:
+        level = max(1, min(254, cfg.ocr_white_level))
+        graph = f"[0:v]{base},split=2[a][b];[b]format=gray,lut=c0='if(gt(val,{level}),0,255)'[w]"
+        outputs = [
+            "-map", "[a]", "-frames:v", count, frame_pattern,
+            "-map", "[w]", "-frames:v", count, str(out_dir / "white" / "%03d.png"),
+        ]  # fmt: skip
+        argv = ["ffmpeg", "-v", "error", "-y", "-i", str(video_path), "-filter_complex", graph]
+        argv += outputs
+    else:
+        argv = ["ffmpeg", "-v", "error", "-y", "-i", str(video_path), "-an", "-vf", base]
+        argv += ["-frames:v", count, frame_pattern]
+    result = _run(argv, timeout=300)
+    frames = sorted((out_dir / "frame").glob("*.png"))
     if result.returncode != 0 or not frames:
         raise VisualAnalysisError(f"ffmpeg could not sample frames: {result.stderr.strip()[-300:]}")
-    return [(round(i / rate, 2), path) for i, path in enumerate(frames)]
+    sampled: list[tuple[float, list[Path]]] = []
+    for i, path in enumerate(frames):
+        white = out_dir / "white" / path.name
+        sampled.append((round(i / rate, 2), [path, white] if white.is_file() else [path]))
+    return sampled
 
 
 def pick_ocr_backend(requested: str) -> str | None:
@@ -450,21 +459,45 @@ def _key(line: str) -> str:
     return re.sub(r"[^a-z0-9]+", " ", line.lower()).strip()
 
 
+def _tokens(line: str) -> list[str]:
+    """Words of two or more letters, lower case, without punctuation."""
+    words = (re.sub(r"[^a-z']", "", w.lower()).strip("'") for w in line.split())
+    return [w for w in words if len(w) >= 2]
+
+
 def _wordy(line: str) -> bool:
-    words = [w for w in line.split() if len(re.sub(r"[^A-Za-z]", "", w)) >= 2]
     alpha = sum(c.isalpha() or c.isspace() for c in line) / len(line)
-    return len(words) >= 3 and alpha >= 0.85
+    return len(_tokens(line)) >= 3 and alpha >= 0.85
 
 
-def merge_ocr(timed: list[tuple[float, str]]) -> tuple[list[OnScreenText], float]:
+def _known_share(line: str, vocab: set[str]) -> float:
+    tokens = _tokens(line)
+    return sum(t in vocab for t in tokens) / len(tokens) if tokens else 0.0
+
+
+def _contained(short: str, long: str) -> bool:
+    """True when the words of `short` appear in order, together, in `long`."""
+    return short != long and f" {short} " in f" {long} "
+
+
+def merge_ocr(
+    timed: list[tuple[float, str]], known_text: str | None = None
+) -> tuple[list[OnScreenText], float]:
     """Turns per-frame OCR output into the list of distinct lines, each with
-    when it first appeared, and the share of frames that showed any text.
+    when it first appeared, and the share of frames that showed any of them.
 
-    OCR on busy footage emits junk, so a line is kept when it was read in two
-    or more frames (captions stay up for a while) or reads as words. Near
-    repeats (one letter misread) fold into the first reading.
+    OCR on busy footage emits misreads, so a line has to earn its place:
+    - With `known_text` (what was said plus the post's caption), a line is kept
+      when at least 3 in 4 of its words were said or captioned (most burned-in
+      captions repeat the speech) and it has two or more words, or when it
+      stays on screen for 3+ frames (titles, UI, handles) and reads as text.
+    - Without it (no speech), a line is kept when read in 2+ frames or when it
+      reads as a sentence.
+    Near repeats (a letter misread) fold into the first reading, and a caption
+    that builds up word by word keeps only its fullest version.
     """
-    seen: dict[str, tuple[float, str, int]] = {}
+    seen: dict[str, list] = {}  # key -> [first_time, line, frame_count, last_time]
+    readings: dict[str, list[str]] = {}
     order: list[str] = []
     frames_lines: list[set[str]] = []
     for t, text in timed:
@@ -479,18 +512,48 @@ def merge_ocr(timed: list[tuple[float, str]]) -> tuple[list[OnScreenText], float
                 None,
             )
             if match is None:
-                seen[key] = (t, line, 0)
+                seen[key] = [t, line, 0, t]
                 order.append(key)
                 match = key
+            readings.setdefault(match, []).append(line)
             if match not in keys:
-                first_t, first_line, count = seen[match]
-                seen[match] = (first_t, first_line, count + 1)
+                seen[match][2] += 1
+                seen[match][3] = t
                 keys.add(match)
         frames_lines.append(keys)
-    kept = {k for k in order if seen[k][2] >= 2 or _wordy(seen[k][1])}
-    items = [OnScreenText(time_seconds=seen[k][0], text=seen[k][1]) for k in order if k in kept]
+
+    vocab = set(_tokens(known_text)) if known_text and known_text.strip() else None
+    # Show the best of a line's readings: the one whose words were said, then
+    # the one read most often ("bund me this" and "build me this" are one line).
+    for key, lines in readings.items():
+        seen[key][1] = max(
+            lines,
+            key=lambda ln: (_known_share(ln, vocab) if vocab else 0.0, lines.count(ln)),
+        )
+
+    def keep(key: str) -> bool:
+        line, frames = seen[key][1], seen[key][2]
+        if vocab is None:
+            return frames >= 2 or _wordy(line)
+        if len(_tokens(line)) >= 2 and _known_share(line, vocab) >= 0.75:
+            return True
+        return frames >= 3 and (_known_share(line, vocab) >= 0.5 or _wordy(line))
+
+    kept = [k for k in order if keep(k)]
+    # A caption that appears word by word ("Most people", "Most people open
+    # Claude") is one caption: keep the fullest reading, at its first time.
+    final: list[str] = []
+    for k in kept:
+        bigger = [o for o in kept if _contained(k, o) and abs(seen[o][0] - seen[k][0]) <= 4.0]
+        if bigger:
+            for o in bigger:
+                seen[o][0] = min(seen[o][0], seen[k][0])
+            continue
+        final.append(k)
+    kept_set = set(final) | set(kept)
+    items = [OnScreenText(time_seconds=seen[k][0], text=seen[k][1]) for k in final]
     items.sort(key=lambda item: item.time_seconds)
-    with_text = sum(1 for keys in frames_lines if keys & kept)
+    with_text = sum(1 for keys in frames_lines if keys & kept_set)
     share = round(with_text / len(frames_lines), 2) if frames_lines else 0.0
     return items, share
 
@@ -503,6 +566,7 @@ def analyze_video(
     work_dir: Path,
     cfg: VisualConfig,
     spoken_words: int | None = None,
+    known_text: str | None = None,
 ) -> VisualAnalysis:
     """Runs every step on `video_path`, writing frames and the contact sheet
     under `work_dir`. Raises VisualAnalysisError only when the video can't be
@@ -550,8 +614,10 @@ def analyze_video(
     else:
         try:
             frames = sample_frames(video_path, work_dir / "ocr-frames", duration, cfg)
-            texts = run_ocr(backend, [p for _, p in frames])
-            items, share = merge_ocr(list(zip([t for t, _ in frames], texts, strict=True)))
+            paths = [p for _, group in frames for p in group]
+            texts = iter(run_ocr(backend, paths))
+            timed = [(t, "\n".join(next(texts) for _ in group)) for t, group in frames]
+            items, share = merge_ocr(timed, known_text)
             analysis.on_screen_text = items
             analysis.frames_with_text_share = share
             analysis.ocr_backend = backend

@@ -218,7 +218,10 @@ def visual_preview(
     settings = get_settings()
     settings.ensure_directories()
     source = target
+    known_text: str | None = None
     if target.lower().endswith(".md"):
+        # The saved transcript and caption check OCR readings, as in the worker.
+        known_text = Path(target).read_text(encoding="utf-8", errors="replace")
         frontmatter = read_frontmatter(Path(target)) or {}
         source = str(frontmatter.get("source_url") or "")
         if not source:
@@ -238,7 +241,12 @@ def visual_preview(
             typer.echo("this downloader can't fetch video", err=True)
             raise typer.Exit(code=1)
         video = fetch_video(source, f"visual-preview-{key}")
-    analysis = analyze_video(video, work, settings.visual)
+    spoken: int | None = None
+    if known_text and "## Transcript" in known_text:
+        said = known_text.split("## Transcript", 1)[1].split("\n## ", 1)[0]
+        said = said.split("[Post caption]", 1)[0]
+        spoken = len(said.split()) or None
+    analysis = analyze_video(video, work, settings.visual, spoken, known_text=known_text)
     typer.echo(f"source: {source}")
     typer.echo(f"contact sheet: {analysis.contact_sheet_path}")
     typer.echo("\n".join(render_visuals(analysis, analysis.contact_sheet_path)))
