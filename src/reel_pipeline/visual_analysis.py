@@ -406,19 +406,28 @@ def _ocr_tesseract(paths: list[Path]) -> list[str]:
 
 
 def _ocr_windows(paths: list[Path]) -> list[str]:
-    result = _run(
-        [
-            "powershell",
-            "-NoProfile",
-            "-NonInteractive",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-File",
-            str(_WINDOWS_OCR_SCRIPT),
-            *[str(p.resolve()) for p in paths],
-        ],
-        timeout=60 + 5 * len(paths),
-    )
+    if not paths:
+        return []
+    # The paths go in a list file: ~180 frame paths of a long reel overflow a
+    # Windows command line (WinError 206, desktop trial 2026-12-15).
+    list_file = paths[0].parent.parent / "ocr-paths.txt"
+    list_file.write_text("\n".join(str(p.resolve()) for p in paths) + "\n", encoding="utf-8")
+    try:
+        result = _run(
+            [
+                "powershell",
+                "-NoProfile",
+                "-NonInteractive",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+                str(_WINDOWS_OCR_SCRIPT),
+                f"listfile={list_file.resolve()}",
+            ],
+            timeout=60 + 5 * len(paths),
+        )
+    finally:
+        list_file.unlink(missing_ok=True)
     if result.returncode != 0:
         raise VisualAnalysisError(f"Windows OCR failed: {result.stderr.strip()[-300:]}")
     texts = [""] * len(paths)
@@ -442,8 +451,11 @@ def run_ocr(backend: str, paths: list[Path]) -> list[str]:
     raise VisualAnalysisError(f"unknown OCR backend {backend!r}")
 
 
+_EDGE_JUNK = re.compile(r"^[^\w\"'(\[#@/$]+|[^\w\"').!?:%\]]+$")
+
+
 def _clean_line(line: str) -> str | None:
-    line = " ".join(line.split())
+    line = _EDGE_JUNK.sub("", " ".join(line.split())).strip()
     visible = [c for c in line if not c.isspace()]
     if len(visible) < 3:
         return None
@@ -535,11 +547,28 @@ def merge_ocr(
         line, frames = seen[key][1], seen[key][2]
         if vocab is None:
             return frames >= 2 or _wordy(line)
-        if len(_tokens(line)) >= 2 and _known_share(line, vocab) >= 0.75:
+        tokens = _tokens(line)
+        if len(tokens) >= 2 and _known_share(line, vocab) >= 0.75:
             return True
+        if tokens and frames >= 2 and _known_share(line, vocab) == 1.0:
+            return True  # a said word shown big ("FLAT", "cinematic.")
         return frames >= 3 and (_known_share(line, vocab) >= 0.5 or _wordy(line))
 
     kept = [k for k in order if keep(k)]
+
+    # A title that stays up reads slightly differently from frame to frame
+    # ("5 RUES I GIVE SO THEY CAN"); drop a weaker variant of a line that was
+    # read at least twice as often while it was on screen.
+    def variant(k: str) -> bool:
+        return any(
+            o != k
+            and seen[o][2] >= 2 * seen[k][2]
+            and seen[o][0] - 1.0 <= seen[k][0] <= seen[o][3] + 1.0
+            and difflib.SequenceMatcher(None, o, k).ratio() >= 0.6
+            for o in kept
+        )
+
+    kept = [k for k in kept if not variant(k)]
     # A caption that appears word by word ("Most people", "Most people open
     # Claude") is one caption: keep the fullest reading, at its first time.
     final: list[str] = []
@@ -589,7 +618,10 @@ def analyze_video(
         analysis.notes.append(f"Loudness check failed: {exc}")
 
     if spoken_words and analysis.silence_share is not None:
-        analysis.words_per_minute = round(spoken_words / duration * 60)
+        wpm = round(spoken_words / duration * 60)
+        # Above ~300 the words can't all be from this clip (a frame description
+        # or a longer transcript stood in for speech), so say nothing.
+        analysis.words_per_minute = wpm if wpm <= 300 else None
 
     try:
         analysis.palette = dominant_palette(video_path)

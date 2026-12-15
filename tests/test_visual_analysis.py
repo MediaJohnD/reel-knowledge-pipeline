@@ -210,9 +210,64 @@ def test_windows_ocr_output_is_matched_to_frames_by_index(monkeypatch, tmp_path)
         return subprocess.CompletedProcess(argv, 0, stdout=out, stderr="")
 
     monkeypatch.setattr(va, "_run", fake_run)
-    texts = va.run_ocr("windows", [tmp_path / "a.png", tmp_path / "b.png"])
+    frames = tmp_path / "frame"
+    texts = va.run_ocr("windows", [frames / "a.png", frames / "b.png"])
     assert texts == ["First\nline two", "Second frame"]
     assert calls[0][0] == "powershell" and calls[0][6].endswith("windows_ocr.ps1")
+
+
+def test_windows_ocr_gets_its_paths_in_a_file_not_on_the_command_line(monkeypatch, tmp_path):
+    """A 63s reel has ~180 frame images; on one command line Windows refused
+    them (WinError 206, desktop trial 2026-12-15)."""
+    paths = [tmp_path / "frame" / f"{i:03d}-{'x' * 150}.png" for i in range(180)]
+    listed: list[str] = []
+
+    def fake_run(argv, timeout):
+        assert len(argv) == 8 and argv[7].startswith("listfile=")
+        listed.extend(Path(argv[7].removeprefix("listfile=")).read_text("utf-8").splitlines())
+        out = "\n".join(f'{{"i":{i},"text":"t{i}"}}' for i in range(len(paths)))
+        return subprocess.CompletedProcess(argv, 0, stdout=out, stderr="")
+
+    monkeypatch.setattr(va, "_run", fake_run)
+    texts = va.run_ocr("windows", paths)
+    assert listed == [str(p.resolve()) for p in paths]
+    assert texts[179] == "t179"
+    assert list(tmp_path.glob("*.txt")) == []  # the list file is cleaned up
+
+
+def test_a_title_read_slightly_differently_shows_once():
+    """The leadership reel's title, as read 2 times a second (desktop trial 2)."""
+    title = "5 RULES I GIVE MY TEAM SO THEY CAN"
+    timed = [(t / 2, title) for t in range(16)]
+    timed[3] = (1.5, "5 RUES I GIVE SO THEY CAN")
+    timed[5] = (2.5, "5 RUI I GIVE SO CAN")
+    timed[7] = (3.5, "5 RULES I GIVE I'. I Y SO T H CAN")
+    timed[9] = (4.5, "to make\u00af")
+    items, share = va.merge_ocr(timed, known_text="ownership comes first, then make decisions")
+    assert [i.text for i in items] == [title]
+    assert share == 0.75
+
+
+def test_a_said_word_shown_big_is_kept():
+    timed = [(0.0, "FLAT"), (0.5, "FLAT"), (1.0, "lmao")]
+    items, _ = va.merge_ocr(timed, known_text="this shot looks flat")
+    assert [i.text for i in items] == ["FLAT"]
+
+
+def test_an_impossible_speaking_rate_is_not_shown(tmp_path, monkeypatch):
+    monkeypatch.setattr(va, "probe_duration", lambda path: 8.6)
+    monkeypatch.setattr(va, "scene_scores", lambda path: [])
+    monkeypatch.setattr(va, "dominant_palette", lambda path, colors=6: [])
+    monkeypatch.setattr(va, "build_contact_sheet", lambda *a: ([], True))
+    monkeypatch.setattr(va.shutil, "which", lambda name: "/usr/bin/" + name)
+
+    def audio(analysis, path):
+        analysis.silence_share = 0.1
+
+    monkeypatch.setattr(va, "apply_audio_stats", audio)
+    cfg = VisualConfig(ocr_backend="none")
+    assert va.analyze_video(tmp_path / "v.mp4", tmp_path / "w", cfg, 405).words_per_minute is None
+    assert va.analyze_video(tmp_path / "v.mp4", tmp_path / "w", cfg, 30).words_per_minute == 209
 
 
 def test_windows_ocr_script_ships_with_the_package():
