@@ -93,6 +93,48 @@ a failure, to keep Instagram volume low. Progress is in
 `data/review/carousel-recapture.json`. A failed post also adds a line to
 `needs-attention.txt`, as any failed item does.
 
+## Frames, on-screen text and editing style (videos)
+
+Every video note gets a `## Visuals` section above the transcript (added
+2026-12-15, `visual_analysis.py`, settings under `visual:`):
+
+- a labelled contact sheet of 12 frames, saved to
+  `_attachments/reel-frames/<content_id>.jpg` in the vault and embedded;
+- on-screen text with the time it first shows (captions, titles, code on
+  screen), read from two frames a second, each also read as a copy that keeps
+  only near-white text (thin white captions over bright shots). A line is kept
+  when most of its words were said or are in the post's caption, or when it
+  stays on screen for over a second; misreads and word-by-word fragments are
+  dropped;
+- editing and pacing: cuts per minute, median, shortest and longest shot,
+  share of shots under a second, cuts in the first 3 seconds, loudness
+  (LUFS), silence share, spoken words per minute and the colour palette.
+
+The on-screen text and the pacing summary are also passed to enrichment, so
+summaries and skills can use them. Frontmatter gains `cuts_per_minute` and
+`median_shot_seconds`.
+
+For YouTube, where the normal download is audio only, one 720p copy with
+sound is fetched for this step. It all runs locally with ffmpeg on the CPU,
+so the GPU stays free. OCR uses
+Windows' built-in OCR (Microsoft, `Windows.Media.Ocr`) on Windows, or
+Tesseract (Apache-2.0, maintained under Google's GitHub org) where it is
+installed; RapidOCR is not used. If neither is there, the section says
+"(not read)" and the rest still runs. Any failure in this step is logged as
+`visual analysis skipped` and the item finishes as before.
+
+Try it on one video, a reel URL or a saved note without touching the queue,
+state or vault:
+
+```bash
+uv run python -m reel_pipeline.cli visual-preview "path/to/video.mp4"
+uv run python -m reel_pipeline.cli visual-preview "https://www.instagram.com/reel/..."
+uv run python -m reel_pipeline.cli visual-preview "C:/path/to/vault/note.md"
+```
+
+Turn it off with `visual: enabled: false`. Notes written before this change
+are not rewritten.
+
 ## Monthly link and repo audits
 
 `run-review.bat` runs both audits after each review. Each one does nothing until
