@@ -215,6 +215,12 @@ def note_info(note):
     return (m.group(1).strip() if m else ""), sorted({r.lower() for r in REPO.findall(body)})
 
 
+def paid(note):
+    """True when the review of a reel says the thing costs money."""
+    body = read(VAULT / "20-Resources" / "Reels" / f"{note}.md")
+    return bool(re.search(r"^- cost: .*(?:\bpaid\b|payment|\$\s?[1-9])", body, re.M | re.I))
+
+
 def unusable(r, step):
     """Why a reel is not worth a slot in the owner's week, or None."""
     # career and personal reels are never model news, whatever words their titles use
@@ -222,7 +228,7 @@ def unusable(r, step):
         return "bench"
     if PIPE.search(step):
         return "pipe"
-    if GATED.search(step):
+    if GATED.search(step) or paid(r["note"]):
         return "need a fee or account"
     if r["verdict"] == "comment-for-link" and step.lower().rstrip(".") in ("", "none"):
         return "no link yet"
