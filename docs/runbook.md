@@ -126,8 +126,11 @@ machines, has Codex and the free cascade rank candidates, shows at most 5 spread
 (best of each business, career and personal first, at most 2 per area), writes
 `20-Resources/Reels/Reel Weekly Report.md` and renders the email under
 `~/.claude/logs/report-email/reel-weekly/`. The Claude scheduled task `reel-weekly-report-send`
-mails it; its folder must be one that allows Gmail. Tick a box in the note and that item never
-returns. Run by hand: `uv run python scripts/weekly_report.py` (`--no-llm`, `--no-scan`).
+mails it; its folder must be one that allows Gmail. A pick is listed once, never again, and picks
+that need a fee, account, profile or application are screened out. The run also writes
+`90-Archive/Agent Inbox/<date> Reel Picks to Apply.md`: an agent applies each pick to the project's
+working note, and the next report counts how many were applied. The owner ticks nothing.
+Run by hand: `uv run python scripts/weekly_report.py` (`--no-llm`, `--no-scan`).
 
 ## Ingesting content
 
