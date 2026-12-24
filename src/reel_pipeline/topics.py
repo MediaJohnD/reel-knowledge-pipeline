@@ -177,6 +177,7 @@ def render(
     records: dict[str, StateRecord],
     day: str,
 ) -> str:
+    sorted_saves: list[dict[str, Any]] = []
     by_group: dict[str, list[dict[str, Any]]] = defaultdict(list)
     unsorted: list[str] = []
     new_names: dict[str, str] = {}
@@ -190,7 +191,15 @@ def render(
         if name not in known:
             name = new_names.setdefault(_key(name), name)
         sent = 1 + (records[cid].resent if cid in records else 0)
-        by_group[name].append({**save, **pick, "sent": sent})
+        sorted_saves.append({**save, **pick, "group": name, "sent": sent})
+    # Saves about the same thing go where most of them are, so they stack on one line.
+    where: dict[str, list[str]] = defaultdict(list)
+    for save in filter(_is_about, sorted_saves):
+        where[_key(save["subject"])].append(save["group"])
+    rank = [name for name, _ in groups] + list(new_names.values())
+    for save in sorted_saves:
+        homes = where[_key(save["subject"])] if _is_about(save) else [save["group"]]
+        by_group[min(homes, key=lambda g: (-homes.count(g), rank.index(g)))].append(save)
     for name in new_names.values():
         if len(by_group[name]) < _NEW_GROUP_MIN:
             unsorted += [f"- [[{s['slug']}]] (maybe: {name})" for s in by_group.pop(name)]

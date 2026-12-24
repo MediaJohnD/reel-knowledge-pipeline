@@ -104,6 +104,24 @@ def test_a_borrowed_subject_does_not_stack_different_saves(settings, monkeypatch
     assert "saves):" not in note
 
 
+def test_repeats_the_model_split_over_groups_stack_in_one(settings, monkeypatch):
+    for slug in ["soup-a", "soup-b", "soup-c"]:
+        _note(settings, slug)
+    _answers(
+        monkeypatch,
+        {
+            "soup-a": _pick("Cooking", "Soup"),
+            "soup-b": _pick("Gardening", "Soup"),
+            "soup-c": _pick("Gardening", "Soup"),
+        },
+    )
+
+    _, note = _run(settings)
+
+    assert "(3 saves)" in note.split("## Gardening")[1]
+    assert "## Cooking" not in note
+
+
 def test_a_new_group_appears_once_three_saves_share_it(settings, monkeypatch):
     names = ["chess", "go", "risk"]
     for slug in names:
