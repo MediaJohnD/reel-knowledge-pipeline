@@ -467,7 +467,6 @@ _TRAILING_PUNCTUATION = ".,;:!?]}>\"'"
 
 
 _ADDRESS = r"https?://|(?:[a-zA-Z0-9-]+\.)+[a-zA-Z]{2,}(?:[/\s]|$)"
-_LIST_START = re.compile(rf"(?<!\S)1\.\s+(?=\S)|(?<!\d)1\.\s+(?={_ADDRESS})")
 _BARE_URL = re.compile(r"(?:[a-z0-9-]+\.)+[a-z]{2,}(?:/\S*)?", re.IGNORECASE)
 
 
@@ -481,19 +480,16 @@ def split_glued_list(text: str) -> str:
     address, and only when that number stands nowhere on its own. An item that is only an
     address without "https://" gets one.
     """
-    start = _LIST_START.search(text)
-    if not start:
-        return text
-    items, pos, number = [text[: start.start()]], start.end(), 2
-    while glued := (
+    items, pos, number = [], 0, 1
+    while marker := (
         re.compile(rf"(?<!\S){number}\.\s+(?=\S)").search(text, pos)
         or re.compile(rf"{number}\.\s+(?={_ADDRESS})").search(text, pos)
     ):
-        items.append(text[pos : glued.start()])
-        pos, number = glued.end(), number + 1
+        items.append(text[pos : marker.start()])
+        pos, number = marker.end(), number + 1
     items.append(text[pos:])
-    if number == 2:
-        return text  # one item: nothing to split
+    if number < 3:
+        return text  # no list, or one item: nothing to split
     items = [item.strip() for item in items]
     return "\n".join(f"https://{i}" if _is_bare_address(i) else i for i in items)
 
