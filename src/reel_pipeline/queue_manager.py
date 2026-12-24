@@ -456,17 +456,21 @@ _URL_IN_TEXT = re.compile(
     r"|(?<![\w@./:-])(?:[a-z0-9-]+\.)+[a-z]{2,}/[^\s<>]*",
     re.IGNORECASE,
 )
-# Reads as a filename or language in a sentence far more often than as a site.
-_FILE_LIKE_ENDINGS = frozenset(
-    {"js", "jsx", "ts", "tsx", "py", "md", "txt", "json", "yaml", "yml", "html", "css", "sh", "exe"}
-)
 # [label](target), allowing one level of parentheses inside the target.
 _MARKDOWN_LINK = re.compile(r"\[[^\]]*\]\((https?://(?:[^\s()]|\([^\s()]*\))+)\)", re.IGNORECASE)
 _BARE_DOMAIN = re.compile(r"(?:[a-z0-9-]+\.)+[a-z]{2,}(?:[/?]\S*)?", re.IGNORECASE)
 _TRAILING_PUNCTUATION = ".,;:!?]}>\"'"
 
 
-_ADDRESS = r"https?://|(?:[a-zA-Z0-9-]+\.)+[a-zA-Z]{2,}(?:[/\s]|$)"
+# Reads as a filename or language in a sentence far more often than as a site.
+_FILE_LIKE_ENDINGS = frozenset(
+    {"js", "jsx", "ts", "tsx", "py", "md", "txt", "json", "yaml", "yml", "html", "css", "sh", "exe"}
+)
+# A web address, with or without https://, but not a file or tool name such as `Node.js`.
+_ADDRESS = (
+    r"https?://|(?:[a-zA-Z0-9-]+\.)+"
+    rf"(?!(?i:{'|'.join(sorted(_FILE_LIKE_ENDINGS))})(?:[/\s]|$))[a-zA-Z]{{2,}}(?:[/\s]|$)"
+)
 _BARE_URL = re.compile(r"(?:[a-z0-9-]+\.)+[a-z]{2,}(?:/\S*)?", re.IGNORECASE)
 
 
