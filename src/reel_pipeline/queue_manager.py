@@ -487,7 +487,7 @@ def split_glued_list(text: str) -> str:
     items, pos, number = [text[: start.start()]], start.end(), 2
     while True:
         marker = rf"{number}\.\s+"
-        alone_or_before_address = rf"(?<!\d){marker}(?=\S)|{marker}(?={_ADDRESS})"
+        alone_or_before_address = rf"(?<!\S){marker}(?=\S)|{marker}(?={_ADDRESS})"
         glued = re.compile(alone_or_before_address).search(text, pos)
         glued = glued or re.compile(rf"{marker}(?=\S)").search(text, pos)
         if not glued:
