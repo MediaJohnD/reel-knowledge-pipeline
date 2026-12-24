@@ -483,7 +483,7 @@ def split_glued_list(text: str) -> str:
     items, pos, number = [], 0, 1
     while marker := (
         re.compile(rf"(?<!\S){number}\.\s+(?=\S)").search(text, pos)
-        or re.compile(rf"{number}\.\s+(?={_ADDRESS})").search(text, pos)
+        or re.compile(rf"{number}\.[^\S\n]+(?={_ADDRESS})").search(text, pos)
     ):
         items.append(text[pos : marker.start()])
         pos, number = marker.end(), number + 1
