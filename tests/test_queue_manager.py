@@ -978,3 +978,16 @@ def test_a_pasted_numbered_list_without_line_breaks_keeps_each_link_whole(tmp_pa
 
     urls = {r.url for r in manager.load_state().values()}
     assert urls == {"https://a.example/jobs/7", "https://b.example/call", "https://c.example/x"}
+
+
+def test_a_link_ending_in_the_next_number_and_a_full_stop_stays_whole():
+    from reel_pipeline.queue_manager import split_glued_list
+
+    text = "1. https://a.example/jobs/72. Current openings 2. https://b.example"
+
+    assert split_glued_list(text).split() == [
+        "https://a.example/jobs/72.",
+        "Current",
+        "openings",
+        "https://b.example",
+    ]
