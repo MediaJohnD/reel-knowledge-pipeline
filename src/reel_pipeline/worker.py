@@ -759,6 +759,10 @@ class WorkerPipeline:
         # would now correctly call IMAGE.
         audio_files = [p for p in files if p.suffix.lower() in AUDIO_SUFFIXES]
         video_containers = [p for p in files if p.suffix.lower() in VIDEO_SUFFIXES]
+        if audio_files:
+            # download_video()'s copy of the same clip, left by a run that stopped
+            # during visual analysis; counting it would transcribe the clip twice.
+            video_containers = [p for p in video_containers if p.stem != "video"]
         real_videos = audio_files + [p for p in video_containers if _video_has_audio_stream(p)]
         if real_videos:
             return DownloadResult(

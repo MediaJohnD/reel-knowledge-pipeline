@@ -676,3 +676,19 @@ def test_a_video_of_unknown_length_over_the_limit_is_not_analyzed(tmp_path, monk
     result = pipeline._add_visual_analysis("c", transcript, [tmp_path / "v.mp4"], None, None, 1)
 
     assert result is transcript and not ran
+
+
+def test_a_leftover_video_copy_is_not_a_second_clip_on_resume(tmp_path, monkeypatch):
+    from reel_pipeline.worker import WorkerPipeline
+
+    monkeypatch.setattr("reel_pipeline.worker._video_has_audio_stream", lambda _p: True)
+    pipeline = WorkerPipeline.__new__(WorkerPipeline)
+    pipeline.settings = Settings(project_root=tmp_path)
+    folder = pipeline.settings.tmp_dir / "c"
+    folder.mkdir(parents=True)
+    (folder / "audio.m4a").write_bytes(b"a")
+    (folder / "video.mp4").write_bytes(b"v")
+
+    cached = pipeline._cached_download_result("c")
+
+    assert cached and [Path(p).name for p in cached.media_paths] == ["audio.m4a"]
