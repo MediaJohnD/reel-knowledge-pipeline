@@ -170,6 +170,19 @@ def _hub_sections(hubs_dir: Path) -> dict[str, list[str]]:
     return {hub: sections for hub, sections in found.items() if sections}
 
 
+def _filed_slugs(text: str) -> set[str]:
+    """Notes a page lists as bullets. A link in its prose, or under "See Also" or "Related",
+    only points at a note and does not file it."""
+    found, section = set(), ""
+    for line in text.splitlines():
+        if line.startswith("## "):
+            section = line[3:]
+        elif not section.startswith(("See Also", "Related")):
+            if match := re.match(r"\s*- \[\[([^\]|#]+)", line):
+                found.add(Path(match[1]).name.lower())
+    return found
+
+
 def _key(text: str) -> str:
     return re.sub(r"[^a-z0-9]+", "", text.lower())
 
@@ -178,7 +191,11 @@ def _is_about(subject: str, text: str) -> bool:
     """Whether the note's own text has every word of the subject. Models borrow a near-miss
     name, and that would count two different saves as repeats."""
     words = re.findall(r"[a-z0-9]+", subject.lower())
-    return bool(words) and all(word.rstrip("s") in _key(text) for word in words)
+    whole = set(re.findall(r"[a-z0-9]+", text.lower()))
+    # a short word must stand on its own ("Go" is not in "Google")
+    return bool(words) and all(
+        word in whole or (len(word) > 3 and word.rstrip("s") in _key(text)) for word in words
+    )
 
 
 def _add_to_section(hub: Path, section: str, slug: str, subject: str, twins: set[str]) -> None:
@@ -236,9 +253,9 @@ def auto_hub(settings: Settings, *, batch: int = 40) -> list[str]:
     if not hubs_dir.is_dir():
         return []
     linked = {
-        Path(target).name.lower()
+        slug
         for hub in _hub_files(hubs_dir)
-        for target in re.findall(r"\[\[([^\]|#]+)", hub.read_text(encoding="utf-8"))
+        for slug in _filed_slugs(hub.read_text(encoding="utf-8"))
     }
     pending: dict[str, str] = {}
     for path in sorted(vault.rglob("*.md")):

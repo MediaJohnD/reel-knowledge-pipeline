@@ -392,3 +392,24 @@ def test_duplicate_finder_matches_on_the_pipeline_dedup_key(tmp_path):
 
     assert len(findings) == 1
     assert "a.md" in findings[0] and "b.md" in findings[0] and "c.md" not in findings[0]
+
+
+def test_a_save_only_pointed_at_is_still_filed(tmp_path, monkeypatch):
+    from reel_pipeline.vault_organizer import auto_hub
+
+    text = "# Food\n\nStart with [[rice]].\n\n## Soup\n\n## See Also\n- [[rice]]\n"
+    settings, slugs, hub, picks = _hub_vault(tmp_path, monkeypatch, ["Rice"], text)
+    picks |= {"Rice": {"section": "food/Soup"}}
+
+    auto_hub(settings)
+
+    assert slugs["Rice"] == "rice"
+    assert "## Soup\n- [[rice]]\n" in hub.read_text(encoding="utf-8")
+
+
+def test_a_short_name_inside_a_longer_word_is_not_the_subject():
+    from reel_pipeline.vault_organizer import _is_about
+
+    assert not _is_about("Go", "Google search tips")
+    assert _is_about("Go", "Learn Go in a day")
+    assert _is_about("Prompt Cowboys", "PromptCowboy writes prompts")
