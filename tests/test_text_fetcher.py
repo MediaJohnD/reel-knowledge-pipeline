@@ -6,6 +6,7 @@ import http.server
 import socket
 import sys
 import threading
+from pathlib import Path
 
 import httpcore
 import httpx
@@ -19,6 +20,7 @@ from reel_pipeline.text_fetcher import (
     DriveFetcher,
     GenericHtmlFetcher,
     GitHubFetcher,
+    MediaFound,
     NotionFetcher,
     RenderedHtmlFetcher,
     TextFetchError,
@@ -1660,7 +1662,7 @@ def _threads_share_route(req):
 
 
 @respx.mock
-def test_threads_share_link_reads_the_post_page_never_the_render(tmp_path, monkeypatch):
+def test_threads_share_link_never_takes_text_from_the_render(tmp_path, monkeypatch):
     """Regression (2026-12-09, content_id 8cc5117c9a1a2787): a Threads share link got the
     browser-UA app shell, the render fallback read a page full of "Related threads", and
     the note for a Xiaomi model post came out about the NDAA."""
@@ -1670,10 +1672,10 @@ def test_threads_share_link_reads_the_post_page_never_the_render(tmp_path, monke
         return_value=httpx.Response(200, text=_THREADS_POST_HTML)
     )
 
-    def _no_render(self, url, content_id):
-        raise AssertionError("a Threads link must never be rendered")
-
-    monkeypatch.setattr(RenderedHtmlFetcher, "fetch", _no_render)
+    respx.get(_THREADS_POST + "/embed").mock(return_value=httpx.Response(200, text=""))
+    rendered = '<a href="/@digitalthinkersai/post/Ddl9B25oGDw">1h</a><span>Related threads</span>'
+    rendered += '<a href="/@digitalthinkersai/post/Other1">2h</a><p>Lawmakers drop the NDAA</p>'
+    monkeypatch.setattr(RenderedHtmlFetcher, "render", lambda self, url: rendered)
 
     result = DispatchingTextFetcher(settings).fetch(_THREADS_SHARE, "cid-threads")
 
@@ -1699,15 +1701,128 @@ def test_threads_link_that_does_not_reach_a_post_fails_instead_of_guessing(tmp_p
         )
     )
 
-    def _no_render(self, url, content_id):
-        raise AssertionError("a Threads link must never be rendered")
+    def _no_render(self, url):
+        raise AssertionError("only a confirmed post page may be rendered")
 
-    monkeypatch.setattr(RenderedHtmlFetcher, "fetch", _no_render)
+    monkeypatch.setattr(RenderedHtmlFetcher, "render", _no_render)
 
     with pytest.raises(TextFetchError, match="did not resolve to a post page"):
         GenericHtmlFetcher(settings).fetch(_THREADS_SHARE, "cid-threads-home")
     with pytest.raises(TextFetchError, match="no archive fallback"):
         GenericHtmlFetcher(settings).fetch_archived(_THREADS_SHARE, "cid-threads-home", "x")
+
+
+_CDN = "https://scontent.cdninstagram.com/v/t51.82787-15/"
+
+
+def _threads_page(code, text=None):
+    description = f'<meta property="og:description" content="{text}" />' if text else ""
+    return (
+        '<html><head><meta property="og:url" '
+        f'content="https://www.threads.com/@digitalthinkersai/post/{code}" />{description}'
+        "</head></html>"
+    )
+
+
+def _mock_thread(posts, embeds, rendered, monkeypatch):
+    base = "https://www.threads.com/@digitalthinkersai/post/"
+    for code, text in posts.items():
+        respx.get(base + code).mock(
+            return_value=httpx.Response(200, text=_threads_page(code, text))
+        )
+        respx.get(f"{base}{code}/embed").mock(
+            return_value=httpx.Response(200, text=embeds.get(code, ""))
+        )
+
+    def _render(self, url):
+        if isinstance(rendered, Exception):
+            raise rendered
+        return rendered
+
+    monkeypatch.setattr(RenderedHtmlFetcher, "render", _render)
+    return base
+
+
+@respx.mock
+def test_threads_reads_the_authors_replies_and_no_one_elses(tmp_path, monkeypatch):
+    """Regression (2026-12-20): "Here are 5 prompts:" was saved without the prompts."""
+    rendered = "".join(
+        f'<a href="/@{user}/post/{code}">x</a>'
+        for user, code in [
+            ("digitalthinkersai", "First"),
+            ("digitalthinkersai", "Reply1"),
+            ("stranger", "Nope"),
+            ("digitalthinkersai", "Reply1"),
+            ("digitalthinkersai", "Reply2"),
+        ]
+    )
+    rendered += '<span>Related threads</span><a href="/@digitalthinkersai/post/Unrelated">x</a>'
+    posts = {"First": "Here are 2 prompts:", "Reply1": "1/ Ask this", "Reply2": "2/ Ask that"}
+    base = _mock_thread(posts, {}, rendered, monkeypatch)
+
+    result = GenericHtmlFetcher(_settings_with_render_fallback(tmp_path, enabled=True)).fetch(
+        base + "First", "cid-thread"
+    )
+
+    assert result.text == (
+        "Here are 2 prompts:\n\n1/ Ask this\n\n2/ Ask that\n\n"
+        f"Posted by @digitalthinkersai on Threads: {base}First"
+    )
+
+
+@pytest.mark.parametrize(
+    "rendered", [TextFetchError("render failed"), "<html>Log in to continue</html>"]
+)
+@respx.mock
+def test_threads_keeps_the_first_post_and_says_when_replies_are_missing(
+    tmp_path, monkeypatch, rendered
+):
+    base = _mock_thread({"First": "Here are 2 prompts:"}, {}, rendered, monkeypatch)
+
+    result = GenericHtmlFetcher(_settings_with_render_fallback(tmp_path, enabled=True)).fetch(
+        base + "First", "cid-thread"
+    )
+
+    assert result.text.startswith("Here are 2 prompts:")
+    assert "[The author's replies could not be read]" in result.text
+
+
+@respx.mock
+def test_threads_pictures_go_to_the_picture_reader_in_order(tmp_path, monkeypatch):
+    """Regression (2026-12-20): steps posted as pictures in replies were lost."""
+    embeds = {
+        "First": f'<img src="{_CDN}a.jpg?x=1&amp;y=2">'
+        f'<img src="{_CDN.replace("-15", "-19")}me.jpg">'
+        '<img src="https://evil.example/v/t51.1-15/x.jpg">',
+        # A reply's embed repeats its parent, and here also holds a video.
+        "Reply1": f'<img src="{_CDN}a.jpg?x=9"><img src="{_CDN}b.png"><video src="v.mp4">',
+    }
+    base = _mock_thread(
+        {"First": "Here is how:", "Reply1": None},
+        embeds,
+        '<a href="/@digitalthinkersai/post/Reply1">x</a><span>Related threads</span>',
+        monkeypatch,
+    )
+    for name in ("a.jpg", "b.png"):
+        respx.get(url__startswith=_CDN + name).mock(
+            return_value=httpx.Response(
+                200, content=name.encode(), headers={"Content-Type": "image/jpeg"}
+            )
+        )
+
+    with pytest.raises(MediaFound) as found:
+        GenericHtmlFetcher(_settings_with_render_fallback(tmp_path, enabled=True)).fetch(
+            base + "First", "cid-thread"
+        )
+
+    assert found.value.result is not None
+    paths = [Path(p) for p in found.value.result.media_paths]
+    assert [(p.name, p.read_bytes()) for p in paths] == [
+        ("001.jpg", b"a.jpg"),
+        ("002.png", b"b.png"),
+    ]
+    assert "Here is how:" in found.value.context
+    assert "[A video in this thread was not read:" in found.value.context
 
 
 @respx.mock
@@ -1750,3 +1865,17 @@ def test_threads_post_page_is_size_capped(tmp_path):
 
     with pytest.raises(TextFetchError, match="(?i)larger|too large|MB"):
         GenericHtmlFetcher(settings).fetch(_THREADS_SHARE, "cid-threads-big")
+
+
+@respx.mock
+def test_threads_says_when_replies_were_not_looked_for_or_are_cut_short(tmp_path, monkeypatch):
+    rendered = '<a href="/@digitalthinkersai/post/Reply1">x</a><span>Related threads</span>'
+    posts = {"First": "Two prompts:", "Reply1": "1/ Ask this\u2026"}
+    base = _mock_thread(posts, {}, rendered, monkeypatch)
+
+    def read(enabled):
+        settings = _settings_with_render_fallback(tmp_path, enabled=enabled)
+        return GenericHtmlFetcher(settings).fetch(base + "First", "cid-thread").text
+
+    assert "[Replies were not looked for: rendering is off]" in read(False)
+    assert f"[A reply's text may be cut short: {base}Reply1]" in read(True)

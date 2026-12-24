@@ -104,6 +104,39 @@ class DownloadResult(BaseModel):
     caption: str | None = None
 
 
+class OnScreenText(BaseModel):
+    """One line of text read off the video frames, with when it first showed."""
+
+    time_seconds: float
+    text: str
+
+
+class VisualAnalysis(BaseModel):
+    """What a reel looks like and how it is edited (visual_analysis.py)."""
+
+    duration_seconds: float
+    cut_times: list[float] = Field(default_factory=list)
+    shot_count: int = 1
+    cuts_per_minute: float = 0.0
+    median_shot_seconds: float = 0.0
+    shortest_shot_seconds: float = 0.0
+    longest_shot_seconds: float = 0.0
+    share_shots_under_1s: float = 0.0
+    cuts_in_first_3s: int = 0
+    loudness_lufs: float | None = None
+    loudness_range_lu: float | None = None
+    silence_share: float | None = None
+    words_per_minute: float | None = None
+    palette: list[str] = Field(default_factory=list)
+    on_screen_text: list[OnScreenText] = Field(default_factory=list)
+    frames_with_text_share: float | None = None
+    ocr_backend: str | None = None
+    contact_sheet_path: str | None = None
+    sheet_frame_times: list[float] = Field(default_factory=list)
+    # What was skipped and why (no OCR engine, sheet failed, ...).
+    notes: list[str] = Field(default_factory=list)
+
+
 class TranscriptResult(BaseModel):
     """Text content extracted from the downloaded media - a literal transcript
     for video/audio (from Transcriber), a vision-model description for image
@@ -119,6 +152,9 @@ class TranscriptResult(BaseModel):
     language: str | None = None
     backend: str
     duration_seconds: float | None = None
+    # Frame, on-screen text and editing analysis of a video. None for audio,
+    # photo posts, text capture, and notes written before 2026-12-14.
+    visual: VisualAnalysis | None = None
 
 
 class EnrichmentResult(BaseModel):

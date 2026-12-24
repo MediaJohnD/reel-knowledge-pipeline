@@ -1340,6 +1340,25 @@ class RenderedHtmlFetcher:
         self.settings = settings
 
     def fetch(self, url: str, content_id: str) -> TranscriptResult:
+        extracted = (trafilatura.extract(self.render(url)) or "").strip()
+        _raise_if_challenge_or_login_wall(extracted, url)
+        if _looks_like_app_shell(extracted):
+            raise TextFetchError(
+                f"page {url!r} produced no usable text even after rendering - "
+                "the page's JS itself may have failed, or content genuinely "
+                "didn't load in time"
+            )
+        return TranscriptResult(
+            content_id=content_id,
+            text=extracted,
+            content_kind="text",
+            language=None,
+            backend="playwright-render",
+            duration_seconds=None,
+        )
+
+    def render(self, url: str) -> str:
+        """The page's markup after its scripts ran."""
         from playwright.sync_api import Error as PlaywrightError
         from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
         from playwright.sync_api import sync_playwright
@@ -1426,23 +1445,7 @@ class RenderedHtmlFetcher:
         except PlaywrightError as exc:
             raise TextFetchError(f"failed to render {url!r}: {exc}") from exc
 
-        extracted = (trafilatura.extract(html) or "").strip()
-        _raise_if_challenge_or_login_wall(extracted, url)
-        if _looks_like_app_shell(extracted):
-            raise TextFetchError(
-                f"page {url!r} produced no usable text even after rendering - "
-                "the page's JS itself may have failed, or content genuinely "
-                "didn't load in time"
-            )
-
-        return TranscriptResult(
-            content_id=content_id,
-            text=extracted,
-            content_kind="text",
-            language=None,
-            backend="playwright-render",
-            duration_seconds=None,
-        )
+        return html
 
 
 # Below this much extracted text, a page may just be a frame around a video.
@@ -1679,6 +1682,46 @@ def _is_threads_url(url: str) -> bool:
     return any(host == h or host.endswith("." + h) for h in _THREADS_HOSTS)
 
 
+_THREADS_POST_LINK_RE = re.compile(r'href="/@([\w.]+)/post/([\w-]+)"')
+_THREADS_RELATED = ">Related threads<"
+# Post pictures are ".../t51.<n>-15/..."; profile pictures end in -19.
+_THREADS_PICTURE_PATH_RE = re.compile(r"^/v/t51\.\d+-15/")
+_THREADS_PICTURE_HOSTS = (".cdninstagram.com", ".fbcdn.net")
+_IMG_TAG_RE = re.compile(rf"<img\b{_TAG_BODY}>", re.IGNORECASE)
+_VIDEO_TAG_RE = re.compile(r"<video\b", re.IGNORECASE)
+_MAX_THREADS_REPLIES = 15
+_MAX_THREADS_PICTURES = 30
+
+
+def _threads_own_replies(markup: str, author: str, code: str) -> list[str] | None:
+    """Codes of the author's own posts under post `code`, in page order.
+
+    Only what stands above "Related threads" counts: below it Threads mixes in other
+    posts, some by the same author. Without that heading there is no telling the two
+    apart (or it is a login page), so the answer is None."""
+    thread, heading, _ = markup.partition(_THREADS_RELATED)
+    if not heading:
+        return None
+    codes = [c for user, c in _THREADS_POST_LINK_RE.findall(thread) if user == author]
+    return [c for c in dict.fromkeys(codes) if c != code]
+
+
+def _threads_pictures(markup: str) -> list[str]:
+    """Picture URLs on a post's public embed page, without profile pictures."""
+    urls = []
+    for tag in _IMG_TAG_RE.findall(markup):
+        url = html_lib.unescape(_tag_attrs(tag).get("src", ""))
+        parsed = urlparse(url)
+        host = (parsed.hostname or "").lower()
+        if (
+            parsed.scheme == "https"
+            and host.endswith(_THREADS_PICTURE_HOSTS)
+            and _THREADS_PICTURE_PATH_RE.match(parsed.path)
+        ):
+            urls.append(url)
+    return urls
+
+
 class GenericHtmlFetcher:
     """Streaming GET for any public link classify_url_kind() routed here as "text"
     (blog posts, Google Docs and Sheets exports, feeds, data files, documents, ...).
@@ -1691,8 +1734,8 @@ class GenericHtmlFetcher:
     - Text, JSON and feeds become text. Documents are attached to the vault.
     - Audio, video, images and HLS streams are saved and handed on through MediaFound.
     - A redirect onto an allow-listed media host is handed on through MediaFound too.
-    - A Threads link is read only from its post page's og:description, never rendered
-      (see _fetch_threads_post).
+    - A Threads link is read post by post from each post page's og:description; a render
+      only finds which replies are the author's own (see _fetch_threads_post).
 
     A 404 or 410 tries the Wayback Machine at once. A 5xx or a connection failure raises
     ArchiveEligibleError, and the worker tries the archive only when retries run out. A
@@ -1745,15 +1788,127 @@ class GenericHtmlFetcher:
     def _fetch_threads_post(
         self, client: httpx.Client, url: str, content_id: str
     ) -> TranscriptResult:
-        """A Threads post from its server-rendered page, never from a render.
+        """A Threads post, the author's own replies under it, and their pictures.
+
+        Many posts only announce what follows ("Here are 5 prompts:") and hold the rest
+        in replies or pictures; on 2026-12-20 to 23 three saves lost it that way. The
+        render only supplies the codes of the author's replies. Every text still comes
+        from that post's own page, so an unrelated post can't get in. Without a render
+        the first post is kept and the note says what is missing.
+        """
+        text, author, code, canonical = self._threads_page(client, url)
+        lines = [text] if text else []
+        codes = [code]
+        missing: list[str] = []
+        if text.endswith(("\u2026", "...")):
+            missing.append("The page's post text may be cut short")
+        if not self.settings.text_capture.render_fallback.enabled:
+            missing.append("Replies were not looked for: rendering is off")
+        if self.settings.text_capture.render_fallback.enabled:
+            try:
+                replies = _threads_own_replies(self._rendered.render(canonical), author, code)
+            except TextFetchError as exc:
+                logger.warning("could not look for replies under %s: %s", canonical, exc)
+                replies = None
+            if replies is None:
+                missing.append("The author's replies could not be read")
+                replies = []
+            if len(replies) > _MAX_THREADS_REPLIES:
+                missing.append(f"Only the first {_MAX_THREADS_REPLIES} replies were read")
+            for reply in replies[:_MAX_THREADS_REPLIES]:
+                reply_url = f"https://www.threads.com/@{author}/post/{reply}"
+                try:
+                    reply_text, reply_author, reply_code, _ = self._threads_page(client, reply_url)
+                except TextFetchError as exc:
+                    logger.warning("skipped Threads reply %s: %s", reply_url, exc)
+                    missing.append(f"One reply could not be read: {reply_url}")
+                    continue
+                if (reply_author, reply_code) != (author, reply):
+                    continue
+                codes.append(reply)
+                if reply_text:
+                    lines.append(reply_text)
+                if reply_text.endswith(("\u2026", "...")):
+                    missing.append(f"A reply's text may be cut short: {reply_url}")
+        pictures = self._threads_picture_files(client, author, codes, content_id, missing)
+        if not lines and not pictures:
+            raise TextFetchError(f"Threads post {canonical!r} has no post text in its page")
+        source = [f"Posted by @{author} on Threads: {canonical}", *(f"[{m}]" for m in missing)]
+        body = "\n\n".join([*lines, "\n".join(source)])
+        if pictures:
+            raise MediaFound(
+                result=DownloadResult(
+                    content_id=content_id,
+                    media_type=MediaType.IMAGE,
+                    media_paths=[str(p) for p in pictures],
+                    platform="threads",
+                ),
+                context=body,
+            )
+        return self._result(content_id, body, "threads-post")
+
+    def _threads_picture_files(
+        self,
+        client: httpx.Client,
+        author: str,
+        codes: list[str],
+        content_id: str,
+        missing: list[str],
+    ) -> list[Path]:
+        """Downloads the posts' pictures, in order, from Threads' public embed pages."""
+        urls: dict[str, str] = {}  # picture file name -> URL; a reply's embed repeats its parent
+        limit = self.settings.text_capture.max_document_mb
+        for code in codes:
+            embed = f"https://www.threads.com/@{author}/post/{code}/embed"
+            try:
+                page = _fetch_capped(client, embed, limit, bot=True)
+            except (httpx.HTTPError, httpx.InvalidURL, TextFetchError) as exc:
+                logger.warning("no Threads embed for %s: %s", embed, exc)
+                missing.append(f"Pictures could not be checked: {embed}")
+                continue
+            if page.status_code != 200:
+                missing.append(f"Pictures could not be checked: {embed}")
+                continue
+            if _VIDEO_TAG_RE.search(page.text):
+                missing.append(f"A video in this thread was not read: {embed}")
+            for url in _threads_pictures(page.text):
+                urls.setdefault(urlparse(url).path.rsplit("/", 1)[-1], url)
+        if len(urls) > _MAX_THREADS_PICTURES:
+            missing.append(f"Only the first {_MAX_THREADS_PICTURES} of {len(urls)} pictures read")
+        files: list[Path] = []
+        out_dir = self._fresh_media_dir(content_id) if urls else None
+        for name, url in list(urls.items())[:_MAX_THREADS_PICTURES]:
+            assert out_dir is not None
+            suffix = Path(name).suffix.lower()
+            target = (
+                out_dir / f"{len(files) + 1:03d}{suffix if suffix in IMAGE_SUFFIXES else '.jpg'}"
+            )
+            try:
+                picture = _fetch_capped(client, url, limit)
+            except (httpx.HTTPError, TextFetchError) as exc:
+                logger.warning("skipped a Threads picture: %s", exc)
+                picture = None
+            if (
+                picture is None
+                or picture.status_code != 200
+                or not picture.headers.get("content-type", "").startswith("image/")
+            ):
+                missing.append("One picture could not be downloaded")
+                continue
+            target.write_bytes(picture.content)
+            files.append(target)
+        return files
+
+    def _threads_page(self, client: httpx.Client, url: str) -> tuple[str, str, str, str]:
+        """(text, author, code, canonical URL) of one post, from its server-rendered page.
 
         Sent as the descriptive bot UA, Threads answers a /share/<id> link with a 302 to
         the post's canonical page, whose og:description is the post text. A browser UA
         gets an app shell instead, and rendering that shell mixes "Related threads" into
         the page: on 2026-12-09 trafilatura picked one of those unrelated posts and the
         note for a Xiaomi model post came out about the NDAA. So the canonical post page
-        is the only success; anything else is an error, with no render, metadata or
-        archive fallback.
+        is the only success; anything else is an error, with no metadata or archive
+        fallback. The text is empty for a post that is only a picture.
         """
         try:
             response = _fetch_capped(
@@ -1791,13 +1946,7 @@ class GenericHtmlFetcher:
                 f"(landed on {str(response.url)!r}); not rendering it, because a rendered "
                 "Threads page mixes in unrelated posts"
             )
-        text = meta.get("og:description", "")
-        if not text:
-            raise TextFetchError(f"Threads post {canonical!r} has no post text in its page")
-        lines = [text, "", f"Posted by @{post[1]} on Threads: {canonical}"]
-        if text.endswith(("…", "...")):
-            lines.append("[The page's post text may be cut short]")
-        return self._result(content_id, "\n".join(lines), "threads-post")
+        return meta.get("og:description", ""), post[1], post[2], canonical
 
     def _fetch_google_export(
         self, client: httpx.Client, url: str, google_doc: re.Match[str], content_id: str
