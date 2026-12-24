@@ -51,7 +51,11 @@ from reel_pipeline.downloader import (
     is_refusal,
 )
 from reel_pipeline.enricher import Enricher
-from reel_pipeline.image_describer import ImageDescriber, get_image_describer
+from reel_pipeline.image_describer import (
+    ImageDescriber,
+    ImageDescriptionError,
+    get_image_describer,
+)
 from reel_pipeline.llm_client import GpuLeaseHeldError, LlmCallError
 from reel_pipeline.logging_setup import get_logger, log_context
 from reel_pipeline.models import (
@@ -86,8 +90,8 @@ from reel_pipeline.validators import validate_url
 
 logger = get_logger(__name__)
 
-# Room for a Threads post with 15 replies of 500 characters each.
-_CAPTION_MAX_CHARS = 8000
+# Room for a Threads post with 15 replies of 500 characters each, and its source lines.
+_CAPTION_MAX_CHARS = 10000
 # Below this, a media page's text is a login wall or a stub rather than the post.
 _MEDIA_TEXT_FALLBACK_MIN_CHARS = 200
 
@@ -355,7 +359,18 @@ class WorkerPipeline:
                 self.queue_manager.update_record(record)
                 media_paths = [Path(p) for p in download_result.media_paths]
                 if download_result.media_type is MediaType.IMAGE:
-                    transcript = self.image_describer.describe(media_paths, record.content_id)
+                    try:
+                        transcript = self.image_describer.describe(media_paths, record.content_id)
+                    except ImageDescriptionError:
+                        # A text page's own words outlive pictures no model could read.
+                        has_text = record.content_kind == "text" and download_result.caption
+                        if not (has_text and self._on_last_attempt(record)):
+                            raise
+                        transcript = TranscriptResult(
+                            content_id=record.content_id,
+                            text="[The pictures could not be read]",
+                            backend="none",
+                        )
                 else:
                     transcript = self._transcribe_media_paths(media_paths, record.content_id)
                     videos = [p for p in media_paths if p.suffix.lower() in VIDEO_SUFFIXES]
