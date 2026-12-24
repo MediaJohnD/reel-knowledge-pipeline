@@ -22,10 +22,13 @@ from pathlib import Path
 import yaml
 
 from reel_pipeline.config import Settings
+from reel_pipeline.logging_setup import get_logger
 from reel_pipeline.models import ContentItem, VisualAnalysis
 from reel_pipeline.text_clean import english_clean
 from reel_pipeline.validators import sanitize_url
 from reel_pipeline.visual_analysis import editing_summary, fmt_time
+
+logger = get_logger(__name__)
 
 _SLUG_RE = re.compile(r"[^a-z0-9]+")
 
@@ -157,8 +160,11 @@ def _copy_contact_sheet(settings: Settings, item: ContentItem) -> str | None:
     dest = settings.vault_dir / rel
     source = Path(visual.contact_sheet_path) if visual.contact_sheet_path else None
     if source is not None and source.is_file():
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(source, dest)
+        try:
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(source, dest)
+        except OSError as exc:  # a locked picture must not cost the whole note
+            logger.warning("contact sheet for %s not copied: %s", item.content_id, exc)
     return rel.as_posix() if dest.is_file() else None
 
 

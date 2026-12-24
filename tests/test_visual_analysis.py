@@ -644,3 +644,35 @@ def test_windows_ocr_runs_on_a_real_frame(tmp_path):  # pragma: no cover - Windo
         timeout=60,
     )
     assert "Hello" in va.run_ocr("windows", [frame])[0]
+
+
+def test_a_contact_sheet_that_cannot_be_copied_does_not_cost_the_note(tmp_path, monkeypatch):
+    sheet = tmp_path / "sheet.jpg"
+    sheet.write_bytes(b"jpg")
+    visual = VisualAnalysis(duration_seconds=5, contact_sheet_path=str(sheet))
+
+    def locked(*_a, **_k):
+        raise PermissionError("in use")
+
+    monkeypatch.setattr("reel_pipeline.obsidian_writer.shutil.copyfile", locked)
+    text = write_note(Settings(project_root=tmp_path), _item(tmp_path, visual)).read_text(
+        encoding="utf-8"
+    )
+
+    assert "## Visuals" in text and "![[" not in text
+
+
+def test_a_video_of_unknown_length_over_the_limit_is_not_analyzed(tmp_path, monkeypatch):
+    from reel_pipeline.models import TranscriptResult
+    from reel_pipeline.worker import WorkerPipeline
+
+    ran = []
+    monkeypatch.setattr("reel_pipeline.worker.probe_duration", lambda _p: 99999.0)
+    monkeypatch.setattr("reel_pipeline.worker.analyze_video", lambda *a, **k: ran.append(1))
+    transcript = TranscriptResult(content_id="c", text="hi", backend="t")
+    pipeline = WorkerPipeline.__new__(WorkerPipeline)
+    pipeline.settings = Settings(project_root=tmp_path)
+
+    result = pipeline._add_visual_analysis("c", transcript, [tmp_path / "v.mp4"], None, None, 1)
+
+    assert result is transcript and not ran

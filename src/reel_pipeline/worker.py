@@ -83,7 +83,7 @@ from reel_pipeline.text_fetcher import (
 )
 from reel_pipeline.transcriber import Transcriber, get_transcriber
 from reel_pipeline.validators import validate_url
-from reel_pipeline.visual_analysis import analyze_video, enrichment_block
+from reel_pipeline.visual_analysis import analyze_video, enrichment_block, probe_duration
 
 logger = get_logger(__name__)
 
@@ -700,6 +700,8 @@ class WorkerPipeline:
                 if not (cfg.fetch_video and fetch_video and retry_url):
                     return transcript
                 videos = [fetch_video(retry_url, content_id)]
+            if duration is None and probe_duration(videos[0]) > cfg.max_duration_seconds:
+                return transcript
             analysis = analyze_video(
                 videos[0],
                 self.settings.tmp_dir / content_id / "visual",
