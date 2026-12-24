@@ -92,6 +92,18 @@ def test_every_save_is_shown_and_no_other_note_changes(settings, monkeypatch):
     assert after == before
 
 
+def test_a_borrowed_subject_does_not_stack_different_saves(settings, monkeypatch):
+    _note(settings, "tomato-soup")
+    _note(settings, "steel-pans")
+    pick = _pick("Cooking", "Tomato soup")
+    _answers(monkeypatch, {"tomato-soup": pick, "steel-pans": pick})
+
+    _, note = _run(settings)
+
+    assert "- [[tomato-soup]]" in note and "- [[steel-pans]]" in note
+    assert "saves):" not in note
+
+
 def test_a_new_group_appears_once_three_saves_share_it(settings, monkeypatch):
     names = ["chess", "go", "risk"]
     for slug in names:
@@ -107,10 +119,10 @@ def test_a_new_group_appears_once_three_saves_share_it(settings, monkeypatch):
 def test_sorted_saves_are_not_asked_about_again(settings, monkeypatch):
     _note(settings, "soup")
     prompts = _answers(
-        monkeypatch, {"soup": _pick("Cooking", "Soup"), "stew": _pick("Cooking", "Soup")}
+        monkeypatch, {"soup": _pick("Cooking", "Soup"), "soup-2": _pick("Cooking", "Soup")}
     )
     _run(settings)
-    _note(settings, "stew")
+    _note(settings, "soup-2")
 
     _, note = _run(settings)
 
@@ -136,8 +148,19 @@ def test_a_failed_model_call_keeps_progress_and_still_shows_every_save(settings,
 
     line, note = _run(settings)
 
-    assert "1 sorted, 1 left; stopped early: quota" in line
+    assert "1 sorted, 1 left; a batch failed: quota" in line
     assert "[[a-soup]]" in note and "[[b-stew]]" in note
+
+
+def test_an_answer_as_a_plain_list_is_read_in_order(settings, monkeypatch):
+    _note(settings, "a-soup")
+    _note(settings, "b-roses")
+    answer = json.dumps([_pick("Cooking", "Soup"), _pick("Gardening", "Roses")])
+    monkeypatch.setattr("reel_pipeline.llm_client.call_llm", lambda *_a, **_kw: answer)
+
+    line, _ = _run(settings)
+
+    assert "2 sorted, 0 left" in line
 
 
 def test_links_with_no_note_are_listed_without_their_query(settings, monkeypatch):

@@ -85,9 +85,15 @@ def _ask(
         .replace("{{subjects}}", "; ".join(subjects) or "(none yet)")
         .replace("{{saves}}", "\n".join(lines))
     )
-    reply = _extract_json(
-        call_llm(settings, prompt, model=settings.enrichment.model, max_tokens=8000, json_mode=True)
+    raw = call_llm(
+        settings, prompt, model=settings.enrichment.model, max_tokens=8000, json_mode=True
     )
+    # Some models answer with a plain list in the same order as the saves.
+    picks = json.loads(raw) if raw.lstrip().startswith("[") else None
+    if isinstance(picks, list) and len(picks) == len(batch):
+        reply = {str(n): pick for n, pick in enumerate(picks, start=1)}
+    else:
+        reply = _extract_json(raw)
     names = {_key(name): name for name, _ in groups}
     out: list[dict[str, Any] | None] = []
     for n in range(1, len(batch) + 1):
@@ -132,11 +138,19 @@ def _why_no_note(record: StateRecord) -> str:
     return "still in the queue"
 
 
+def _is_about(save: dict[str, Any]) -> bool:
+    """Whether the save's own text has every word of its subject. The model sometimes copies
+    a known subject that is only close, and that would count two different saves as repeats."""
+    text = _key(f"{save['title']} {save['tags']} {save['summary']}")
+    words = re.findall(r"[a-z0-9]+", save["subject"].lower())
+    return bool(words) and all(word.rstrip("s") in text for word in words)
+
+
 def _stack(saves: list[dict[str, Any]]) -> list[str]:
     """One line per subject, the most repeated first, then the newest."""
     stacks: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for save in saves:
-        stacks[_key(save["subject"]) or save["slug"]].append(save)
+        stacks[_key(save["subject"]) if _is_about(save) else save["slug"]].append(save)
     for stack in stacks.values():
         stack.sort(key=lambda s: s["date"], reverse=True)
     ordered = sorted(stacks.values(), key=lambda s: s[0]["date"], reverse=True)
@@ -215,7 +229,7 @@ def render(
 def sort_saves(settings: Settings, *, max_batches: int = 10, note: Path | None = None) -> str:
     """Sorts saves not sorted yet and rebuilds the note. Returns a line for the log.
 
-    Stops at `max_batches`, or at the first failed model call, and carries on next run."""
+    Stops at `max_batches`, or at the second failed batch, and carries on next run."""
     groups = load_groups(settings)
     if not groups:
         return "topic sorting is off (no config/topics.txt)"
@@ -223,7 +237,7 @@ def sort_saves(settings: Settings, *, max_batches: int = 10, note: Path | None =
     path = _store_path(settings)
     store = _load(path)
     pending = [cid for cid in saves if cid not in store]
-    problem = ""
+    problems: list[str] = []
     for i in range(0, min(len(pending), max_batches * _BATCH), _BATCH):
         ids = pending[i : i + _BATCH]
         counts: dict[str, int] = defaultdict(int)
@@ -236,12 +250,14 @@ def sort_saves(settings: Settings, *, max_batches: int = 10, note: Path | None =
         try:
             picks = _ask(settings, groups + new, subjects, [saves[c] for c in ids])
         except Exception as exc:  # noqa: BLE001 - what is sorted so far must still be shown
-            problem = f"; stopped early: {exc}"[:300]
-            break
+            problems.append(f"; a batch failed: {exc}"[:200])
+            if len(problems) == 2:
+                break
+            continue
         store |= {cid: pick for cid, pick in zip(ids, picks, strict=True) if pick}
         _write(path, json.dumps(store, ensure_ascii=False, indent=1))
     records = QueueManager(settings).load_state()
     day = datetime.now().astimezone().date().isoformat()
     _write(note or Path(settings.vault_dir) / NOTE_NAME, render(groups, saves, store, records, day))
     left = sum(cid not in store for cid in saves)
-    return f"topics: {len(saves)} saves, {len(saves) - left} sorted, {left} left{problem}"
+    return f"topics: {len(saves)} saves, {len(saves) - left} sorted, {left} left{''.join(problems)}"
