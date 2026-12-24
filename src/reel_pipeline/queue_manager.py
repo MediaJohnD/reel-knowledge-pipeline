@@ -466,26 +466,28 @@ _BARE_DOMAIN = re.compile(r"(?:[a-z0-9-]+\.)+[a-z]{2,}(?:[/?]\S*)?", re.IGNORECA
 _TRAILING_PUNCTUATION = ".,;:!?]}>\"'"
 
 
-_LIST_START = re.compile(r"(?<!\d)1\.\s+(?=\S)")
 _ADDRESS = r"https?://|(?:[a-zA-Z0-9-]+\.)+[a-zA-Z]{2,}(?:[/\s]|$)"
+_LIST_START = re.compile(rf"(?<!\S)1\.\s+(?=\S)|(?<!\d)1\.\s+(?={_ADDRESS})")
 _BARE_URL = re.compile(r"(?:[a-z0-9-]+\.)+[a-z]{2,}(?:/\S*)?", re.IGNORECASE)
 
 
 def split_glued_list(text: str) -> str:
     """Puts each item of a numbered list back on its own line.
 
-    Instagram can drop the line breaks, which leaves the next item's number on the end of
-    a link ("https://a.example/jobs/72. https://b.example"). Five December links were saved
-    with that extra digit and failed as "page not found". Numbers are followed in order
-    from 1, so a link's own last digits stay, and a number on the end of a link counts only
-    before another address. An item that is only an address without "https://" gets one.
+    Instagram can drop the line breaks, which leaves the next item's number on the end of a link
+    ("https://a.example/jobs/72. https://b.example"). Five December links were saved with that
+    extra digit and failed as "page not found". Numbers are followed in order from 1, so a
+    link's own last digits stay, and a number on the end of a link counts only before another
+    address, and only when that number stands nowhere on its own. An item that is only an
+    address without "https://" gets one.
     """
     start = _LIST_START.search(text)
     if not start:
         return text
     items, pos, number = [text[: start.start()]], start.end(), 2
-    while glued := re.compile(rf"(?<!\S){number}\.\s+(?=\S)|{number}\.\s+(?={_ADDRESS})").search(
-        text, pos
+    while glued := (
+        re.compile(rf"(?<!\S){number}\.\s+(?=\S)").search(text, pos)
+        or re.compile(rf"{number}\.\s+(?={_ADDRESS})").search(text, pos)
     ):
         items.append(text[pos : glued.start()])
         pos, number = glued.end(), number + 1

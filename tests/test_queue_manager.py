@@ -1001,4 +1001,9 @@ def test_a_sentence_with_a_numbered_step_does_not_cut_its_link():
 
     text = "Step 1. Go to https://a.example/v2. Then sign up."
     assert split_glued_list(text) == text
+    for whole in (
+        "See https://a.example/v1. Read the guide.\n2. https://b.example/next",
+        "1. https://a.example/v2. https://docs.example explains it.\n2. https://b.example/next",
+    ):
+        assert "https://a.example/v" not in split_glued_list(whole).split()
     assert "https://Node.js" not in split_glued_list("1. Node.js 2. https://b.example/x")
