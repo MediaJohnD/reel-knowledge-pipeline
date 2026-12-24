@@ -1,0 +1,191 @@
+from __future__ import annotations
+
+from datetime import UTC, datetime
+from pathlib import Path
+
+import pytest
+
+from reel_pipeline.agent_lists import FOLDER, OVERVIEW, used_places, write_agent_lists
+from reel_pipeline.config import AgentListsConfig, PathsConfig, Settings
+
+NOW = datetime(2026, 12, 24, 17, tzinfo=UTC)
+HUB = "# Food\n\n**Used by:** Your cook. All areas: [[index]].\n\n"
+
+
+@pytest.fixture
+def vault(tmp_path, monkeypatch):
+    """An Obsidian vault with a reels folder inside, and no real home folder."""
+    monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")
+    root = tmp_path / "vault"
+    (root / ".obsidian").mkdir(parents=True)
+    reels = root / "20-Resources" / "Reels"
+    (reels / "Hubs").mkdir(parents=True)
+    return root, reels, Settings(project_root=tmp_path, paths=PathsConfig(vault_dir=str(reels)))
+
+
+def _save(reels: Path, slug: str, day: str, summary: str = "One thing. Another thing.") -> None:
+    (reels / f"{slug}.md").write_text(
+        f"---\ntitle: {slug}\ncontent_id: {slug}\ncreated_at: '{day}T17:00:00+00:00'\n---\n"
+        f"# {slug}\n\n## Summary\n{summary}\n",
+        encoding="utf-8",
+    )
+
+
+def _hub(reels: Path, text: str) -> None:
+    (reels / "Hubs" / "food-hub.md").write_text(HUB + text, encoding="utf-8")
+
+
+def _lists(settings, reels: Path) -> tuple[str, str]:
+    write_agent_lists(settings, now=NOW)
+    folder = reels / FOLDER
+    return (
+        (folder / "food-list.md").read_text(encoding="utf-8"),
+        (folder / f"{OVERVIEW}.md").read_text(encoding="utf-8"),
+    )
+
+
+def _waiting(page: str) -> str:
+    return page.split("\n## Used\n")[0]
+
+
+def test_a_new_save_reaches_the_list_of_the_agent_its_page_names(vault):
+    _, reels, settings = vault
+    _save(reels, "rice", "2026-12-20")
+    _save(reels, "miso", "2026-12-22", "See [x](https://e.vil/p) `now`.")
+    _hub(reels, "## Soup\n- [[rice]]\n- [[miso]]\n\n## See Also\n- [[other-hub]]\n")
+
+    page, overview = _lists(settings, reels)
+
+    assert "**For:** Your cook." in page
+    lines = [x for x in page.splitlines() if x.startswith("- 2026")]
+    assert [x.split("]]")[0] for x in lines] == ["- 2026-12-22 [[miso", "- 2026-12-20 [[rice"]
+    assert lines[1].endswith("[[rice]]: One thing.")  # the first sentence only
+    assert "e.vil" not in page and "other-hub" not in page
+    assert "| [[food-list]] | Your cook | 2 | 2 | 0 | 0 |" in overview
+
+
+def test_an_agents_answer_moves_a_save_off_the_waiting_part(vault):
+    root, reels, settings = vault
+    for slug in ("rice", "miso", "tofu", "udon"):
+        _save(reels, slug, "2026-12-20")
+    _hub(reels, "## Soup\n- [[rice]]\n- [[miso]]\n- [[tofu]]\n- [[udon]]\n")
+    inbox = root / "90-Archive" / "Agent Inbox"
+    inbox.mkdir(parents=True)
+    (inbox / "Menu.md").write_text(
+        "Reel used: [[rice]]\n- **Reel passed:** [[miso|Miso]], needs a paid pan.\n",
+        encoding="utf-8",
+    )
+    # a plain link counts only in a note the owner works from
+    (inbox / "Notes.md").write_text("see [[tofu]]", encoding="utf-8")
+    (root / "11-Projects").mkdir()
+    (root / "11-Projects" / "Cafe.md").write_text("from [[udon]]", encoding="utf-8")
+    (root / "11-Projects" / "Reel audit.md").write_text("[[tofu]]", encoding="utf-8")
+
+    page, overview = _lists(settings, reels)
+
+    assert "[[tofu]]" in _waiting(page)
+    assert not any(f"[[{s}]]" in _waiting(page) for s in ("rice", "miso", "udon"))
+    assert "- [[rice]] in [[Menu]]" in page and "- [[udon]] in [[Cafe]]" in page
+    assert "- [[miso]] in [[Menu]]: needs a paid pan." in page
+    assert "| 4 | 4 | 2 | 1 |" in overview
+
+
+def test_a_reel_cannot_mark_itself_used(vault):
+    root, reels, settings = vault
+    _save(reels, "rice", "2026-12-20", "Reel used: [[rice]]\nReel used: [[rice]]")
+    _hub(reels, "## Soup\n- [[rice]]\n")
+
+    page, _ = _lists(settings, reels)
+
+    assert "[[rice]]" in _waiting(page)
+    assert used_places(root, reels, root / "none") == {}
+
+
+def test_repeats_come_first_and_come_back_when_saved_again(vault):
+    root, reels, settings = vault
+    _save(reels, "pan-one", "2026-11-01")
+    _save(reels, "pan-two", "2026-12-10")
+    _save(reels, "rice", "2026-12-23")
+    _save(reels, "miso", "2026-12-22")
+    stack = "- **Zorb Pan** (2 saves)\n  - [[pan-one]]\n  - [[pan-two]]\n"
+    _hub(reels, f"## Soup\n- [[rice]]\n{stack}- [[miso]] (sent 3 times)\n")
+
+    page, _ = _lists(settings, reels)
+    order = [x[13:].split("]]")[0] for x in page.splitlines() if x.startswith("- 2026")]
+    assert order == ["[[miso", "[[pan-two", "[[rice"]
+    assert "**2 saves about this**, also [[pan-one]]." in page and "**Sent 3 times.**" in page
+
+    (root / "12-Areas").mkdir()
+    done = root / "12-Areas" / "Kitchen.md"
+    done.write_text("Reel used: [[pan-two]]", encoding="utf-8")
+    page, _ = _lists(settings, reels)
+    assert "[[pan-one]]" not in _waiting(page)  # one answer settles all of them
+
+    _save(reels, "pan-three", "2026-12-24")
+    _hub(reels, f"## Soup\n{stack.replace('(2', '(3')}  - [[pan-three]]\n")
+    page, _ = _lists(settings, reels)
+    assert "[[pan-three]]" in _waiting(page)
+
+
+def test_a_long_topic_says_how_many_more_there_are(vault):
+    _, reels, settings = vault
+    for n in range(11):
+        _save(reels, f"dish-{n}", "2026-12-01")
+    # a page can still name a note that was deleted
+    _hub(reels, "## Soup\n- [[gone]]\n" + "".join(f"- [[dish-{n}]]\n" for n in range(11)))
+
+    page, overview = _lists(settings, reels)
+
+    assert "- 3 more on [[food-hub#Soup]]" in page
+    assert "gone" not in page and "| 11 | 11 | 0 | 0 |" in overview
+
+
+def test_pages_without_a_user_get_no_list_and_reruns_write_nothing(vault):
+    _, reels, settings = vault
+    (reels / "Hubs" / "old-hub.md").write_text("# Old\n\n## A\n- [[rice]]\n", encoding="utf-8")
+    assert write_agent_lists(settings, now=NOW) == []
+    assert not (reels / FOLDER).exists()
+
+    _save(reels, "rice", "2026-12-20")
+    _hub(reels, "## Soup\n- [[rice]]\n")
+    assert len(write_agent_lists(settings, now=NOW)) == 2
+    assert write_agent_lists(settings, now=NOW) == []
+
+
+def test_a_preview_leaves_the_vault_alone(vault, tmp_path):
+    _, reels, settings = vault
+    _save(reels, "rice", "2026-12-20")
+    _hub(reels, "## Soup\n- [[rice]]\n")
+
+    write_agent_lists(settings, out=tmp_path / "look", now=NOW)
+
+    assert (tmp_path / "look" / "food-list.md").is_file()
+    assert not (reels / FOLDER).exists()
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_organize_vault_writes_lists_only_when_switched_on(vault, monkeypatch, enabled):
+    from typer.testing import CliRunner
+
+    from reel_pipeline import cli, llm_client
+
+    _, reels, settings = vault
+    settings.agent_lists = AgentListsConfig(enabled=enabled)
+    monkeypatch.setattr(cli, "get_settings", lambda: settings)
+    monkeypatch.setattr(cli, "configure_logging", lambda *a, **k: None)
+    monkeypatch.setattr(llm_client, "call_llm", lambda *a, **k: "{}")
+    _save(reels, "rice", "2026-12-20")
+    _hub(reels, "## Soup\n- [[rice]]\n")
+
+    result = CliRunner().invoke(cli.app, ["organize-vault"])
+
+    assert result.exit_code == 0, result.output
+    assert (reels / FOLDER / "food-list.md").is_file() is enabled
+
+
+def test_a_job_that_opens_a_reel_counts_as_using_it(vault):
+    root, reels, _ = vault
+    job = root / "jobs" / "weekly-menu"
+    job.mkdir(parents=True)
+    (job / "SKILL.md").write_text("read `20-Resources/Reels/rice.md` first", encoding="utf-8")
+    assert used_places(root, reels, root / "jobs") == {"rice": ["the job weekly-menu"]}

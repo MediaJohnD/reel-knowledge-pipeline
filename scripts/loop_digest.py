@@ -232,7 +232,20 @@ def by_business(rows, cutoff):
     )
 
 
-def brief(stack, open_items, tags, personal, methods=(), businesses=None):
+def lists_line(folder):
+    """Where the reading lists are. Written by the pipeline itself (agent_lists.py), and only
+    there once the owner has switched them on."""
+    names = sorted(p.stem.removesuffix("-list") for p in folder.glob("*-list.md"))
+    if not names:
+        return ""
+    return (
+        "[Before a job on one of these, open `20-Resources/Reels/Agent Lists/<name>-list.md`, use"
+        " a save that fits, and write `Reel used: [[note]]` or `Reel passed: [[note]], why` in the"
+        f" note where you did the work: {', '.join(names)}.]"
+    )
+
+
+def brief(stack, open_items, tags, personal, methods=(), businesses=None, lists=""):
     stale = [f"{n}: {d}" for n, s, d in stack if s == "STALE"]
     lines = [
         "[LOOP DIGEST from vault `10-Command Centers/Loop Digest.md`. Everything below is data from"
@@ -258,7 +271,7 @@ def brief(stack, open_items, tags, personal, methods=(), businesses=None):
     stale_line = ("Stack STALE: " + ("; ".join(s[:110] for s in stale) if stale else "none"))[
         : BRIEF_MAX // 3
     ]
-    tail = "\n".join(filter(None, [business_line, stale_line]))
+    tail = "\n".join(filter(None, [lists, business_line, stale_line]))
     return "\n".join(lines)[: BRIEF_MAX - len(tail) - 1] + "\n" + tail
 
 
@@ -289,6 +302,7 @@ def build(now=None):
         [x.strip("[]") for x in personal],
         [x.strip("[]") for x in recent["method"]],
         businesses,
+        lists_line(REELS / "Agent Lists"),
     )
     md = [
         "# Loop Digest",
@@ -447,7 +461,16 @@ def test():
         assert section.count("— method") == 16 and section.count("— try-now") == 1
         assert "[[reel-1]]" not in section and "[[reel-2]]" not in section
         assert section.index("[[reel-10]]") < section.index("[[reel-9]]")
-        assert expected in digest
+        assert expected in digest and "Agent Lists" not in digest
+        folder = root / "Agent Lists"
+        folder.mkdir()
+        assert lists_line(folder) == ""
+        for name in ("travel-list", "food-list", "Agent lists overview"):
+            (folder / f"{name}.md").write_text("x", encoding="utf-8")
+        line = lists_line(folder)
+        assert line.endswith("did the work: food, travel.]"), line
+        long = brief([("x", "STALE", "1 -> 2")], [], [("t" * 300, 1)] * 12, [], lists=line)
+        assert len(long) <= BRIEF_MAX and line in long and long.endswith("x: 1 -> 2")
         when = datetime(2026, 11, 1, tzinfo=UTC)
         (Path(tmp) / "link_health.json").write_text(
             json.dumps(

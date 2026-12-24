@@ -384,6 +384,12 @@ visual:
   cut_local_ratio: 4.0
   min_shot_seconds: 0.5           # closer cuts count once
 
+# Reading lists for the agents that use the saves (agent_lists.py): organize-vault rewrites
+# "Agent Lists/" in the vault after filing. Off until the owner says yes. Look first with
+# `cli agent-lists --out <folder>`, which works either way and leaves the vault alone.
+agent_lists:
+  enabled: false
+
 # Automatic disk/log housekeeping - runs at the top of every run_once() (so it
 # fires on every webhook hit / queue check, no separate cron job needed). Set
 # either value to 0 to keep everything forever instead of pruning.

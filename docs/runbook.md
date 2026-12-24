@@ -199,6 +199,27 @@ list of topics: each `## ` heading is one, so add, rename or split them there.
 - What each save is about is kept in `data/review/hub_subjects.json`.
 - The weekly report adds one line with how many saves each page got.
 
+## Reading lists for agents
+
+A topic page can say who uses it, with a line under its title: `**Used by:** <agent>.` For each page
+that does, `organize-vault` writes a short list to `Agent Lists/` in the reels folder: the 8 newest
+saves per topic that nobody has used, repeats first. `Agent lists overview` counts them per agent.
+A phone save reaches its list within minutes, because the webhook runs `organize-vault` after it.
+
+- Off by default. Look first, without touching the vault:
+  `uv run python -m reel_pipeline.cli agent-lists --out <folder>`. Then set `agent_lists.enabled:
+  true` in `config/settings.yaml`. To undo, set it back and delete the `Agent Lists` folder.
+- Once the lists exist, the Loop Digest's session brief names them, so a Claude Code session that
+  gets the brief knows where to look. A scheduled job, a cloud agent or any other tool needs one
+  line in its own instructions, or its list is written and nobody opens it.
+- An agent answers in the note where it did the work, on a line of its own:
+  `Reel used: [[note]]` or `Reel passed: [[note]], why`. Any vault note outside the reels folder
+  counts, so cloud agents that may only write to an inbox can answer too.
+- A link from a working note, or a recurring job whose instructions open the reel, also counts as
+  used. The weekly report goes by the same rule (`used_places` in `agent_lists.py`).
+- Nothing is dropped. What a list leaves out is on its topic page, and a thing saved again after it
+  was used comes back to the list.
+
 ## Ingesting content
 
 **Queue file (manual paste):** append one URL per line to

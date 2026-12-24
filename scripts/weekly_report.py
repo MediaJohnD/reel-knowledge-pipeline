@@ -29,6 +29,8 @@ import weekly_judges
 import yaml
 from loop_digest import DONE, OUT, REVIEW, VAULT, review_rows
 
+from reel_pipeline.agent_lists import used_places
+
 ROOT = Path(__file__).resolve().parents[1]
 HOME = Path.home()
 DATA = Path(os.getenv("REEL_DATA_DIR") or ROOT / "data")
@@ -66,9 +68,6 @@ PROJECT_NAMES = (
 ACTIONABLE = ("try-now", "method", "comment-for-link", "career", "personal")
 # not every week's work is sales: these two verdicts are their own areas of the report
 OWN_AREAS = {"career": "Career", "personal": "Personal"}
-# where a reel counts as used: notes the owner works from, not audits or digests
-WORKING = ("11-Projects", "12-Areas", "20-Resources/growth-briefs", "20-Resources/Decisions")
-NOT_WORK = re.compile(r"audit|triage|vetting|digest|index|hub|deep read|report", re.I)
 REPO = re.compile(r"github\.com/([\w.-]+/[\w.-]+?)(?:\.git)?(?=[/)\]\s>\"'#?,:]|$)", re.I)
 # repos the owner removed or turned down: never listed again
 RULED_OUT_REPOS = {"dietrichgebert/ponytail"}
@@ -189,21 +188,6 @@ def missed_links(scans, captured_text):
             if not url.endswith("/feed/foryou") and key not in (captured_text if exact else text):
                 found.setdefault(url, set()).add(s.get("host", "?"))
     return {u: sorted(h) for u, h in sorted(found.items())}
-
-
-def linked_slugs(vault):
-    """Note slugs referenced from working notes, or read by a recurring job's instructions."""
-    out = set()
-    for p in SKILLS.glob("*/SKILL.md"):
-        out.update(re.findall(r"20-Resources/Reels/([\w-]+)\.md", read(p)))
-    for folder in WORKING:
-        for p in (vault / folder).rglob("*.md"):
-            if not NOT_WORK.search(p.stem):
-                out.update(
-                    m.strip().split("/")[-1].removesuffix(".md")
-                    for m in re.findall(r"\[\[([^\]|#\\]+)", read(p))
-                )
-    return out
 
 
 def decided_text(vault):
@@ -835,7 +819,7 @@ def main(argv):
     history = STATE / "history.jsonl"
     past = [json.loads(x) for x in read(history).splitlines() if x.strip()]
     done |= shown_before(past, day)
-    used = linked_slugs(VAULT)
+    used = set(used_places(VAULT, VAULT / "20-Resources" / "Reels", SKILLS))
     found = candidates(rows, done, used, decided_text(VAULT), now)
     cands, dropped = screen(found, {r["id"]: note_info(r["note"])[0] for r in found})
     if "--pack" in argv:
