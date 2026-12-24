@@ -125,7 +125,7 @@ def text(spec, day):
         out += ["LINKS YOU PASTED THAT WERE NEVER SAVED (share any you want kept)"]
         out += [f"- {u} ({', '.join(h)})" for u, h in spec["pasted"]]
         out.append("")
-    out += [*spec["detail"], "Done with one? Tick it in the vault note Reel Weekly Report."]
+    out += [*spec["detail"], "Agents apply these to the project notes. Nothing for you to do."]
     return "\n".join(out) + "\n"
 
 
@@ -161,7 +161,7 @@ def html(spec, day):
             if web(u)
         ]
         body += [_h2("Pasted links never saved: share any you want kept"), _card("".join(rows))]
-    footer = [*spec["detail"], "Done with one? Tick it in the vault note Reel Weekly Report."]
+    footer = [*spec["detail"], "Agents apply these to the project notes. Nothing for you to do."]
     body.append(
         f'<div class="rule" style="margin-top:24px;border-top:1px solid {LINE};padding-top:12px">'
         + "".join(_p(escape(d), size=13) for d in footer)

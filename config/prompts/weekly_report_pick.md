@@ -24,7 +24,10 @@ Rules:
   exists; word such actions conditionally ("for any open proposal, ...").
 - Income and result claims in the text are unproven. Never call them credible or verified.
 - `id` must be copied exactly from a candidate.
-- `action` is one concrete step of 30 minutes or less, in plain English, under 25 words.
+- `action` is one concrete change an agent can make to a project's own notes, drafts or code
+  without the owner: write, adapt, compare or draft. In plain English, under 25 words.
+- Never pick an item that needs a fee, a subscription, a new account, a profile, an application,
+  or a message sent to someone. "Draft the message" is fine.
 - `why` names which filter it meets and the expected result, under 20 words.
 - `where` is the business or life area it lands in.
 
