@@ -966,3 +966,15 @@ def test_empty_paste_is_refused_without_a_state_record(tmp_path):
         assert record.status == ItemStatus.BLOCKED
 
     assert qm.load_state() == {}
+
+
+def test_a_pasted_numbered_list_without_line_breaks_keeps_each_link_whole(tmp_path):
+    manager = QueueManager(Settings(project_root=tmp_path))
+
+    manager.add_url(
+        "Apply: 1. https://a.example/jobs/72. https://b.example/call3. c.example/x",
+        QueueSource.WEBHOOK,
+    )
+
+    urls = {r.url for r in manager.load_state().values()}
+    assert urls == {"https://a.example/jobs/7", "https://b.example/call", "https://c.example/x"}

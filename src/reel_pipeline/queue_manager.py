@@ -466,12 +466,39 @@ _BARE_DOMAIN = re.compile(r"(?:[a-z0-9-]+\.)+[a-z]{2,}(?:[/?]\S*)?", re.IGNORECA
 _TRAILING_PUNCTUATION = ".,;:!?]}>\"'"
 
 
+_LIST_START = re.compile(r"(?<!\d)1\.\s+(?=\S)")
+_BARE_URL = re.compile(r"(?:[a-z0-9-]+\.)+[a-z]{2,}(?:/\S*)?", re.IGNORECASE)
+
+
+def split_glued_list(text: str) -> str:
+    """Puts each item of a numbered list back on its own line.
+
+    Instagram can drop the line breaks, which leaves the next item's number on the end of
+    a link ("https://a.example/jobs/72. https://b.example"). Five December links were saved
+    with that extra digit and failed as "page not found". Numbers are followed in order
+    from 1, so a link's own last digits stay. An item that is only an address without
+    "https://" gets one.
+    """
+    start = _LIST_START.search(text)
+    if not start:
+        return text
+    items, pos, number = [text[: start.start()]], start.end(), 2
+    while glued := re.compile(rf"{number}\.\s+(?=\S)").search(text, pos):
+        items.append(text[pos : glued.start()])
+        pos, number = glued.end(), number + 1
+    items.append(text[pos:])
+    if number == 2:
+        return text  # one item: nothing to split
+    items = [item.strip() for item in items]
+    return "\n".join(f"https://{i}" if _BARE_URL.fullmatch(i) else i for i in items)
+
+
 def _embedded_urls(text: str) -> list[str]:
     """Each distinct link in shared text, in order. Handles a bare `domain.tld/path`,
     `<https://...>` and markdown links. With no link at all, the text as-is, so it gets
     refused and recorded the way anything else invalid does.
     """
-    stripped = text.strip()
+    stripped = split_glued_list(text.strip())
     if not re.search(r"\s", stripped):
         if stripped.lower().startswith(("http://", "https://")):
             return [stripped]
