@@ -51,7 +51,11 @@ from reel_pipeline.downloader import (
     is_refusal,
 )
 from reel_pipeline.enricher import Enricher
-from reel_pipeline.image_describer import ImageDescriber, get_image_describer
+from reel_pipeline.image_describer import (
+    ImageDescriber,
+    ImageDescriptionError,
+    get_image_describer,
+)
 from reel_pipeline.llm_client import GpuLeaseHeldError, LlmCallError
 from reel_pipeline.logging_setup import get_logger, log_context
 from reel_pipeline.models import (
@@ -87,7 +91,8 @@ from reel_pipeline.visual_analysis import analyze_video, enrichment_block, probe
 
 logger = get_logger(__name__)
 
-_CAPTION_MAX_CHARS = 3000
+# Room for a Threads post with 15 replies of 500 characters each, and its source lines.
+_CAPTION_MAX_CHARS = 10000
 # Below this, a media page's text is a login wall or a stub rather than the post.
 _MEDIA_TEXT_FALLBACK_MIN_CHARS = 200
 
@@ -367,7 +372,18 @@ class WorkerPipeline:
                 videos: list[Path] = []
                 spoken_words: int | None = None
                 if download_result.media_type is MediaType.IMAGE:
-                    transcript = self.image_describer.describe(media_paths, record.content_id)
+                    try:
+                        transcript = self.image_describer.describe(media_paths, record.content_id)
+                    except ImageDescriptionError:
+                        # A text page's own words outlive pictures no model could read.
+                        has_text = record.content_kind == "text" and download_result.caption
+                        if not (has_text and self._on_last_attempt(record)):
+                            raise
+                        transcript = TranscriptResult(
+                            content_id=record.content_id,
+                            text="[The pictures could not be read]",
+                            backend="none",
+                        )
                 else:
                     transcript = self._transcribe_media_paths(media_paths, record.content_id)
                     spoken_words = len(transcript.text.split()) or None

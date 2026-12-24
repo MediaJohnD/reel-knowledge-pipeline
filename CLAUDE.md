@@ -32,6 +32,10 @@ The system supports:
   `text_fetcher.py`; `downloader.py` (yt-dlp/gallery-dl) is untouched and
   still the only thing that ever uses cookies. See
   `docs/superpowers/specs/2026-08-10-js-rendered-text-capture-design.md`.
+  2026-12-24: the same read-only render also opens a Threads post page, only to list the
+  author's own replies above "Related threads". Each reply's text then comes from its own
+  plain page, and pictures from the public `/embed` page (Threads/Instagram CDN hosts only).
+  No clicks, scrolling, cookies or login.
 - Second scoped exception, 2026-09-26 (owner sign-off given explicitly):
   `comment_gate.py` drives a headed Chrome on a dedicated persistent profile
   (`REEL_IG_BROWSER_PROFILE`) that the owner logs into by hand, to get links

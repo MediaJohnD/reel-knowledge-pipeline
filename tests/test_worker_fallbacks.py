@@ -623,3 +623,28 @@ def test_pages_that_only_mention_legal_terms_are_kept(tmp_path, page: str) -> No
     _queue(pipeline, "https://shop.example.com/guide")
     pipeline.run_once()
     assert _only_record(pipeline).status is ItemStatus.DONE
+
+
+def test_unreadable_pictures_do_not_cost_a_page_its_text(tmp_path):
+    from reel_pipeline.image_describer import ImageDescriptionError
+
+    class Refuses:
+        def describe(self, media_paths, content_id):
+            raise ImageDescriptionError("refused")
+
+    picture = tmp_path / "p.jpg"
+    picture.write_bytes(b"jpg")
+    result = DownloadResult(
+        content_id="x", media_type=MediaType.IMAGE, media_paths=[str(picture)], platform="threads"
+    )
+    settings = _settings(tmp_path)
+    settings.retry.max_attempts = 1
+    fetcher = ScriptedFetcher(MediaFound(result=result, context="The whole thread. " * 20))
+    pipeline = _pipeline(settings, text_fetcher=fetcher)
+    pipeline.image_describer = Refuses()
+    _queue(pipeline, "https://www.threads.com/@a/post/B")
+
+    pipeline.run_once()
+
+    note = next(settings.vault_dir.rglob("*.md")).read_text(encoding="utf-8")
+    assert "The whole thread." in note and "[The pictures could not be read]" in note
