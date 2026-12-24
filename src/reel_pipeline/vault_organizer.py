@@ -171,8 +171,8 @@ def _hub_sections(hubs_dir: Path) -> dict[str, list[str]]:
 
 
 def _filed_slugs(text: str) -> set[str]:
-    """Notes a page lists as bullets. A link in its prose, or under "See Also" or "Related",
-    only points at a note and does not file it."""
+    """Notes a topic page lists as bullets. A link in its prose, or under "See Also" or
+    "Related", only points at a note and does not file it."""
     found, section = set(), ""
     for line in text.splitlines():
         if line.startswith("## "):
@@ -254,8 +254,8 @@ def auto_hub(settings: Settings, *, batch: int = 40) -> list[str]:
         return []
     linked = {
         slug
-        for hub in _hub_files(hubs_dir)
-        for slug in _filed_slugs(hub.read_text(encoding="utf-8"))
+        for hub in _hub_sections(hubs_dir)
+        for slug in _filed_slugs((hubs_dir / f"{hub}.md").read_text(encoding="utf-8"))
     }
     pending: dict[str, str] = {}
     for path in sorted(vault.rglob("*.md")):

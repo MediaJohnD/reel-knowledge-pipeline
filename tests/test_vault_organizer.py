@@ -308,7 +308,9 @@ def test_auto_hub_lists_what_no_page_took_and_tries_it_again(tmp_path, monkeypat
     settings, slugs, hub, picks = _hub_vault(
         tmp_path, monkeypatch, ["Rice", "Chess"], "# Food\n\n## Soup\n"
     )
-    (hub.parent / "index.md").write_text("# Index\n- [[food]]\n", encoding="utf-8")
+    # a save listed only on a page without sections still has to be filed
+    index = f"# Index\n- [[food]]\n- [[{slugs['Chess']}]]\n"
+    (hub.parent / "index.md").write_text(index, encoding="utf-8")
     waiting = hub.parent / "not-filed-yet.md"
     picks |= {"Rice": {"section": "food/Soup"}, "Chess": {"section": None}}
     auto_hub(settings)

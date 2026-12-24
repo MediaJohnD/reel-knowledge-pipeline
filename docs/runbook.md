@@ -141,7 +141,8 @@ list of topics: each `## ` heading is one, so add, rename or split them there.
   the next run.
 - Saves about the same thing share a line with a count. A link sent more than once says how often,
   counted from the day this shipped.
-- A page without `## ` headings (an index, or an old page kept so its links work) gets no saves.
+- A page without `## ` headings (an index, or an old page kept so its links work) gets no saves, and
+  a save listed only there is still filed.
 - What each save is about is kept in `data/review/hub_subjects.json`.
 - The weekly report adds one line with how many saves each page got.
 
