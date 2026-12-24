@@ -1865,3 +1865,17 @@ def test_threads_post_page_is_size_capped(tmp_path):
 
     with pytest.raises(TextFetchError, match="(?i)larger|too large|MB"):
         GenericHtmlFetcher(settings).fetch(_THREADS_SHARE, "cid-threads-big")
+
+
+@respx.mock
+def test_threads_says_when_replies_were_not_looked_for_or_are_cut_short(tmp_path, monkeypatch):
+    rendered = '<a href="/@digitalthinkersai/post/Reply1">x</a><span>Related threads</span>'
+    posts = {"First": "Two prompts:", "Reply1": "1/ Ask this\u2026"}
+    base = _mock_thread(posts, {}, rendered, monkeypatch)
+
+    def read(enabled):
+        settings = _settings_with_render_fallback(tmp_path, enabled=enabled)
+        return GenericHtmlFetcher(settings).fetch(base + "First", "cid-thread").text
+
+    assert "[Replies were not looked for: rendering is off]" in read(False)
+    assert f"[A reply's text may be cut short: {base}Reply1]" in read(True)

@@ -1802,6 +1802,8 @@ class GenericHtmlFetcher:
         missing: list[str] = []
         if text.endswith(("\u2026", "...")):
             missing.append("The page's post text may be cut short")
+        if not self.settings.text_capture.render_fallback.enabled:
+            missing.append("Replies were not looked for: rendering is off")
         if self.settings.text_capture.render_fallback.enabled:
             try:
                 replies = _threads_own_replies(self._rendered.render(canonical), author, code)
@@ -1826,6 +1828,8 @@ class GenericHtmlFetcher:
                 codes.append(reply)
                 if reply_text:
                     lines.append(reply_text)
+                if reply_text.endswith(("\u2026", "...")):
+                    missing.append(f"A reply's text may be cut short: {reply_url}")
         pictures = self._threads_picture_files(client, author, codes, content_id, missing)
         if not lines and not pictures:
             raise TextFetchError(f"Threads post {canonical!r} has no post text in its page")
