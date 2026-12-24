@@ -46,6 +46,7 @@ identical regardless of which branch produced the text.
 | `enricher.py` | Calls an LLM (via `llm_client.py`) with `config/prompts/enrich_transcript.md`, parses `EnrichmentResult` |
 | `obsidian_writer.py` | Deterministic markdown note writer |
 | `skill_writer.py` | Conditional `SKILL.md` generator for high-signal content |
+| `topics.py` | Sorts every saved note into the owner's groups (`config/topics.txt`, prompt `config/prompts/sort_topics.md`) and rebuilds one note, `Reels by Topic.md`. Decisions are kept in `data/review/topics.json` by `content_id`. Touches no other note |
 | `worker.py` | Orchestrates one pass end-to-end (`WorkerPipeline.run_once`) |
 | `webhook_server.py` | FastAPI app: shared-secret-authenticated `/webhook`, background processing |
 | `cli.py` | Typer entry point: `run-once`, `serve-webhook` |

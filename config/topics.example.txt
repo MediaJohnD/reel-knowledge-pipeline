@@ -1,0 +1,8 @@
+# Groups for the "Reels by Topic" note. Optional.
+# Copy to config/topics.txt (gitignored: your groups say a lot about you) and make it yours.
+# Without that file nothing is sorted. One group per line, with an optional hint after "|".
+# A save that fits none gets a new group, which shows up once 3 saves share it.
+Software and tools | apps, developer tools, automation
+Learning | courses, explainers, news about a field
+Work and business
+Home and hobbies

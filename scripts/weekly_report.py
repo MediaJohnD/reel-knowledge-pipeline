@@ -17,6 +17,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
@@ -765,6 +766,22 @@ def shareable(missed):
     return {u: h for u, h in missed.items() if QUEUEABLE.match(u) and is_public(u)}
 
 
+def topics_line(reels, since, store=None):
+    """How many saves each topic group got since a date (src/reel_pipeline/topics.py)."""
+    if store is None:
+        store = json.loads(read(DATA / "review" / "topics.json") or "{}")
+    count = {}
+    for p in reels.rglob("*.md") if store else ():
+        head = read(p)[:1500]
+        cid = re.search(r"^content_id: *['\"]?(\w+)", head, re.M)
+        made = re.search(r"^created_at: *['\"]?(\d{4}-\d\d-\d\d)", head, re.M)
+        if cid and made and made[1] >= since:
+            group = store.get(cid[1], {}).get("group", "not sorted yet")
+            count[group] = count.get(group, 0) + 1
+    ranked = sorted(count.items(), key=lambda x: (-x[1], x[0]))
+    return "Saved this week: " + ", ".join(f"{n} {g}" for g, n in ranked) + "." if ranked else ""
+
+
 def last_done(past, closed, day):
     """How much of the last report was applied: the one number that says it gets used."""
     last = next((h for h in reversed(past) if h.get("date") != day), None)
@@ -849,6 +866,8 @@ def main(argv):
     applied = {r["id"] for r in rows if r["note"] in used}
     if used_line := last_done(past, applied, day):
         spec["numbers"].insert(0, used_line)
+    if topics := topics_line(reels, (now - timedelta(days=7)).date().isoformat()):
+        spec["numbers"].append(topics)
     if queued := queued_this_week(now):
         spec["numbers"].append(f"{queued} pasted links were queued for capture this week.")
     if dry:
@@ -940,6 +959,13 @@ def test():
     assert unusable(row("j", "d", "method", "x"), "curl -s https://a.io/i | bash") == "pipe"
     assert unusable(row("k", "d", "comment-for-link", "x"), "None") == "no link yet"
     assert screen(got, {})[0] == got
+    with tempfile.TemporaryDirectory() as tmp:
+        for i, made in (("a1", "2026-12-12"), ("b2", "2026-12-12"), ("c3", "2026-11-01")):
+            text = f"---\ncontent_id: {i}\ncreated_at: '{made}T01:00:00+00:00'\n---\n"
+            (Path(tmp) / f"{i}.md").write_text(text, encoding="utf-8")
+        line = topics_line(Path(tmp), "2026-12-06", {"a1": {"group": "Cooking"}})
+        assert line == "Saved this week: 1 Cooking, 1 not sorted yet.", line
+        assert topics_line(Path(tmp), "2026-12-06", {}) == ""
     two_judges = {"Codex": [{"id": "a"}, {"id": "b"}], "Opus": [{"id": "c"}, {"id": "b"}]}
     both = merge(two_judges)
     assert [p["id"] for p in both] == ["b", "a", "c"] and both[0]["judges"] == ["Codex", "Opus"]

@@ -134,7 +134,8 @@ Hubs and their sections:
 {hubs}
 
 For each note below, pick the single best "hub/section" from the list above, exactly as written.
-Use null if the note is empty, junk, or fits no hub.
+Use null only if no hub fits. Every note was saved on purpose: an ad, a news item or a place
+still goes to the hub it fits best.
 Reply with JSON only: {{"<slug>": "<hub>/<section>" or null, ...}}
 
 Notes (slug | title | tags | summary):
@@ -166,7 +167,7 @@ def auto_hub(settings: Settings, *, batch: int = 40) -> list[str]:
     """Links every pipeline note no hub links to yet into the best-fitting
     `Hubs/<hub>.md` section, chosen by one free-waterfall LLM call per batch.
     Only appends a wikilink bullet - never creates hubs/sections or moves notes.
-    Notes the model calls junk (null) or misfiles to an unknown section are
+    Notes the model finds no hub for (null) or misfiles to an unknown section are
     reported and left for manual review.
     """
     import json

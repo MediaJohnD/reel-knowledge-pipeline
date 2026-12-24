@@ -132,6 +132,22 @@ that need a fee, account, profile or application are screened out. The run also 
 working note, and the next report counts how many were applied. The owner ticks nothing.
 Run by hand: `uv run python scripts/weekly_report.py` (`--no-llm`, `--no-scan`).
 
+## Saves by topic
+
+`organize-vault` (nightly, after the hubs) sorts every save into your topic groups and rebuilds
+one note, `Reels by Topic.md`, next to the reel notes. It changes no other note.
+
+- Turn it on: copy `config/topics.example.txt` to `config/topics.txt` and list your groups. The
+  file is gitignored. Without it nothing is sorted.
+- Every save is shown. Saves about the same thing share one line with a count, a link sent more
+  than once says how often, and an ad is marked "worth a look". Re-sends are counted from the
+  day this shipped; earlier ones left no trace.
+- A save that fits no group gets a new one, which appears once 3 saves share it. Until then it
+  is under "Not sorted yet". Links that never became a note are listed at the end with a reason.
+- One run sorts up to 300 saves, so a large vault takes a few nights. Progress is kept in
+  `data/review/topics.json`; to have a save sorted again, delete its entry there.
+- The weekly report adds a line with how many saves each group got.
+
 ## Ingesting content
 
 **Queue file (manual paste):** append one URL per line to
