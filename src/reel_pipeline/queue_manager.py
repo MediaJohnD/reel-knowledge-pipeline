@@ -478,27 +478,28 @@ def split_glued_list(text: str) -> str:
     a link ("https://a.example/jobs/72. https://b.example"). Five December links were saved
     with that extra digit and failed as "page not found". Numbers are followed in order
     from 1, so a link's own last digits stay, and a number on the end of a link counts only
-    before another address or when no number stands on its own. An item that is only an
-    address without "https://" gets one.
+    before another address. An item that is only an address without "https://" gets one.
     """
     start = _LIST_START.search(text)
     if not start:
         return text
     items, pos, number = [text[: start.start()]], start.end(), 2
-    while True:
-        marker = rf"{number}\.\s+"
-        alone_or_before_address = rf"(?<!\S){marker}(?=\S)|{marker}(?={_ADDRESS})"
-        glued = re.compile(alone_or_before_address).search(text, pos)
-        glued = glued or re.compile(rf"{marker}(?=\S)").search(text, pos)
-        if not glued:
-            break
+    while glued := re.compile(rf"(?<!\S){number}\.\s+(?=\S)|{number}\.\s+(?={_ADDRESS})").search(
+        text, pos
+    ):
         items.append(text[pos : glued.start()])
         pos, number = glued.end(), number + 1
     items.append(text[pos:])
     if number == 2:
         return text  # one item: nothing to split
     items = [item.strip() for item in items]
-    return "\n".join(f"https://{i}" if _BARE_URL.fullmatch(i) else i for i in items)
+    return "\n".join(f"https://{i}" if _is_bare_address(i) else i for i in items)
+
+
+def _is_bare_address(text: str) -> bool:
+    """`c.example/x`, but not a file or tool name such as `Node.js`."""
+    ending = text.split("/")[0].rsplit(".", 1)[-1].lower()
+    return bool(_BARE_URL.fullmatch(text)) and ending not in _FILE_LIKE_ENDINGS
 
 
 def _embedded_urls(text: str) -> list[str]:

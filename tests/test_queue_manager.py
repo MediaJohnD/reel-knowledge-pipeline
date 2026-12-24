@@ -994,3 +994,11 @@ def test_a_link_ending_in_the_next_number_and_a_full_stop_stays_whole():
         "openings",
         "https://b.example",
     ]
+
+
+def test_a_sentence_with_a_numbered_step_does_not_cut_its_link():
+    from reel_pipeline.queue_manager import split_glued_list
+
+    text = "Step 1. Go to https://a.example/v2. Then sign up."
+    assert split_glued_list(text) == text
+    assert "https://Node.js" not in split_glued_list("1. Node.js 2. https://b.example/x")
