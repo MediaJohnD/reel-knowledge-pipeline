@@ -16,14 +16,19 @@ collision.
 from __future__ import annotations
 
 import re
+import shutil
 from pathlib import Path
 
 import yaml
 
 from reel_pipeline.config import Settings
-from reel_pipeline.models import ContentItem
+from reel_pipeline.logging_setup import get_logger
+from reel_pipeline.models import ContentItem, VisualAnalysis
 from reel_pipeline.text_clean import english_clean
 from reel_pipeline.validators import sanitize_url
+from reel_pipeline.visual_analysis import editing_summary, fmt_time
+
+logger = get_logger(__name__)
 
 _SLUG_RE = re.compile(r"[^a-z0-9]+")
 
@@ -101,11 +106,69 @@ def _render_frontmatter(item: ContentItem) -> str:
         "tools_mentioned": item.enrichment.tools_mentioned,
         "high_signal": item.enrichment.high_signal,
     }
+    visual = item.transcript.visual
+    if visual is not None:
+        # Flat numbers so Dataview can sort reels by pace.
+        frontmatter["cuts_per_minute"] = visual.cuts_per_minute
+        frontmatter["median_shot_seconds"] = visual.median_shot_seconds
     dumped = yaml.safe_dump(frontmatter, sort_keys=False, allow_unicode=True)
     return f"---\n{dumped}---\n"
 
 
-def _render_body(item: ContentItem) -> str:
+def render_visuals(visual: VisualAnalysis, sheet_embed: str | None) -> list[str]:
+    lines = ["## Visuals", ""]
+    if sheet_embed:
+        lines.append(f"![[{sheet_embed}]]")
+        if visual.sheet_frame_times:
+            times = ", ".join(fmt_time(t) for t in visual.sheet_frame_times)
+            lines.append(f"Frames, left to right and top to bottom: {times}")
+        lines.append("")
+    lines.append("### Editing and pacing")
+    lines.append(editing_summary(visual))
+    shortest, longest = visual.shortest_shot_seconds, visual.longest_shot_seconds
+    lines.append(f"- Shots: {visual.shot_count}, from {shortest:g}s to {longest:g}s")
+    if visual.cut_times:
+        lines.append("- Cuts at: " + ", ".join(fmt_time(t) for t in visual.cut_times[:40]))
+    if visual.loudness_range_lu is not None:
+        lines.append(f"- Loudness range: {visual.loudness_range_lu:g} LU")
+    if visual.palette:
+        lines.append("- Palette: " + " ".join(f"`{c}`" for c in visual.palette))
+    lines.append("")
+    lines.append("### On-screen text")
+    if visual.on_screen_text:
+        lines.extend(f"- {fmt_time(i.time_seconds)} {i.text}" for i in visual.on_screen_text)
+        if visual.frames_with_text_share is not None:
+            share = round(visual.frames_with_text_share * 100)
+            lines.append(f"- Text on screen in {share}% of sampled frames")
+    elif visual.ocr_backend:
+        lines.append("- (none found)")
+    else:
+        lines.append("- (not read)")
+    for note in visual.notes:
+        lines.append(f"- Note: {note}")
+    lines.append("")
+    return lines
+
+
+def _copy_contact_sheet(settings: Settings, item: ContentItem) -> str | None:
+    """Copies the contact sheet into the vault and returns its vault-relative
+    path for an embed, or None when there is none. A re-run overwrites it."""
+    visual = item.transcript.visual
+    if visual is None:
+        return None
+    rel = Path(settings.visual.attachments_subdir) / f"{item.content_id}.jpg"
+    dest = settings.vault_dir / rel
+    source = Path(visual.contact_sheet_path) if visual.contact_sheet_path else None
+    if source is not None and source.is_file():
+        try:
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(source, dest)
+        except OSError as exc:  # a locked picture must not cost the whole note
+            logger.warning("contact sheet for %s not copied: %s", item.content_id, exc)
+    return rel.as_posix() if dest.is_file() else None
+
+
+def _render_body(item: ContentItem, sheet_embed: str | None = None) -> str:
     enrichment = item.enrichment
     lines: list[str] = [f"# {enrichment.title}", ""]
 
@@ -132,6 +195,9 @@ def _render_body(item: ContentItem) -> str:
         lines.append(enrichment.skill_candidate_reason)
         lines.append("")
 
+    if item.transcript.visual is not None:
+        lines.extend(render_visuals(item.transcript.visual, sheet_embed))
+
     lines.append("## Transcript")
     lines.append("")
     lines.append(item.transcript.text)
@@ -144,6 +210,7 @@ def write_note(settings: Settings, item: ContentItem) -> Path:
     settings.vault_dir.mkdir(parents=True, exist_ok=True)
     path = note_path(settings, item.content_id, item.enrichment.title)
     # English-only vault rule (John, 2026-11-24): strip mojibake, emoji, foreign-script noise.
-    content = english_clean(_render_frontmatter(item) + "\n" + _render_body(item))
+    sheet_embed = _copy_contact_sheet(settings, item)
+    content = english_clean(_render_frontmatter(item) + "\n" + _render_body(item, sheet_embed))
     path.write_text(content, encoding="utf-8")
     return path

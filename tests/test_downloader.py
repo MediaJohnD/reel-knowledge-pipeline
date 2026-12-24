@@ -813,3 +813,20 @@ def test_yt_dlp_cookies_never_reach_an_anonymous_host(tmp_path, monkeypatch, url
 
     assert "cookiefile" not in captured_opts[0]
     assert "cookiesfrombrowser" not in captured_opts[0]
+
+
+def test_download_video_keeps_the_sound(tmp_path, monkeypatch):
+    """Instagram splits video and audio; a bare `bv*` copy came back silent, so
+    visual analysis could never measure loudness (desktop trial, 2026-12-15)."""
+    settings = Settings(project_root=tmp_path)
+    out = settings.tmp_dir / "vid1" / "video.mp4"
+
+    def write_mp4(url):
+        out.write_bytes(b"fake-video")
+        return {"extractor_key": "Fake"}
+
+    captured = _install_fake_yt_dlp(monkeypatch, write_mp4)
+    path = YtDlpDownloader(settings).download_video("https://www.youtube.com/watch?v=x", "vid1")
+    assert path == out
+    assert captured[0]["format"].startswith("bv*[height<=720]+ba/")
+    assert captured[0]["merge_output_format"] == "mp4"
