@@ -478,8 +478,8 @@ def split_glued_list(text: str) -> str:
     a link ("https://a.example/jobs/72. https://b.example"). Five December links were saved
     with that extra digit and failed as "page not found". Numbers are followed in order
     from 1, so a link's own last digits stay, and a number on the end of a link counts only
-    before another address or when no number stands on its own. An item that is only an address without
-    "https://" gets one.
+    before another address or when no number stands on its own. An item that is only an
+    address without "https://" gets one.
     """
     start = _LIST_START.search(text)
     if not start:
