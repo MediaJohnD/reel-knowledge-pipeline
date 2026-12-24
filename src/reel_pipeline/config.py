@@ -175,6 +175,47 @@ class ImageDescriptionConfig(BaseModel):
     max_images_per_call: int = 3
 
 
+class VisualConfig(BaseModel):
+    """Frame, on-screen text and editing analysis for video reels
+    (visual_analysis.py). Runs on the CPU with ffmpeg plus a local OCR engine;
+    nothing is uploaded. Optional: a failure here never fails the item.
+    """
+
+    enabled: bool = True
+    # yt-dlp fetches audio only. When the download has no video file, fetch a
+    # 720p copy just for this analysis - one extra download per item.
+    fetch_video: bool = True
+    # Longer videos (talks, podcasts) are skipped: the extra download and the
+    # scan buy little for a 40-minute YouTube video.
+    max_duration_seconds: float = 600
+    # Frames read for on-screen text: two per second (word-by-word captions
+    # change about that fast), at most this many (spread evenly over a longer
+    # clip).
+    ocr_fps: float = 2.0
+    ocr_max_frames: int = 90
+    # Also read a copy of each frame that keeps only near-white pixels, as dark
+    # text on white. Thin white captions over bright footage were missed
+    # without it (desktop trial, 2026-12-15). Doubles the OCR time.
+    ocr_white_text_pass: bool = True
+    ocr_white_level: int = 235
+    # "auto" picks the Windows built-in OCR on Windows and Tesseract elsewhere
+    # (if installed). "windows" | "tesseract" | "none".
+    ocr_backend: str = "auto"
+    # Contact sheet: this many evenly spaced frames, each labelled with its time.
+    sheet_frames: int = 12
+    sheet_columns: int = 4
+    sheet_tile_width: int = 240
+    # Where the contact sheet is copied, relative to the vault. Notes embed it.
+    attachments_subdir: str = "_attachments/reel-frames"
+    # A scene-change score above this is always a cut; below it, a frame is
+    # still a cut when it stands out from its neighbours (see detect_cuts).
+    cut_threshold: float = 0.3
+    cut_min_score: float = 0.08
+    cut_local_ratio: float = 4.0
+    # Two cuts closer than this count once (a transition often scores twice).
+    min_shot_seconds: float = 0.5
+
+
 class DownloadConfig(BaseModel):
     allowed_domains: list[str] = Field(default_factory=list)
     blocked_domains: list[str] = Field(default_factory=list)
@@ -313,6 +354,7 @@ class Settings(BaseModel):
     maintenance: MaintenanceConfig = Field(default_factory=MaintenanceConfig)
     retry: RetryConfig = Field(default_factory=RetryConfig)
     comment_gate: CommentGateConfig = Field(default_factory=CommentGateConfig)
+    visual: VisualConfig = Field(default_factory=VisualConfig)
 
     # Secrets - never sourced from settings.yaml, only environment variables.
     webhook_secret: str | None = None

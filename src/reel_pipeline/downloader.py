@@ -181,15 +181,20 @@ class YtDlpDownloader:
         )
 
     def download_video(self, url: str, content_id: str) -> Path:
-        """Fetch a small video copy of `url` - only for a clip whose audio-only
-        download transcribed to nothing, so its frames can be described instead."""
+        """Fetch a small (720p at most) video copy of `url`, with its sound, for
+        the frame description of a clip with no speech and for visual analysis.
+
+        Instagram serves video and audio as separate streams, so `bv*` alone
+        would pick a silent file; `+ba` has yt-dlp join the best audio back on
+        with ffmpeg. A site with one combined stream falls to `b[height<=720]`."""
         import yt_dlp  # type: ignore[import-untyped]
         from yt_dlp.utils import DownloadError as YtDlpDownloadError
 
         out_dir = self.settings.tmp_dir / content_id
         out_dir.mkdir(parents=True, exist_ok=True)
         ydl_opts: dict = {
-            "format": "bv*[height<=720]/b[height<=720]/b",
+            "format": "bv*[height<=720]+ba/b[height<=720]/b",
+            "merge_output_format": "mp4",
             "outtmpl": str(out_dir / "video.%(ext)s"),
             "quiet": True,
             "no_warnings": True,
