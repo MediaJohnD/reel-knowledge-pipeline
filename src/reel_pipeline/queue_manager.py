@@ -484,16 +484,17 @@ def split_glued_list(text: str) -> str:
     address, and only when that number stands nowhere on its own. An item that is only an
     address without "https://" gets one.
     """
-    items, pos, number = [], 0, 1
+    items, pos, number, stuck = [], 0, 1, False
     while marker := (
         re.compile(rf"(?<!\S){number}\.\s+(?=\S)").search(text, pos)
         or re.compile(rf"{number}\.[^\S\n]+(?={_ADDRESS})").search(text, pos)
     ):
         items.append(text[pos : marker.start()])
+        stuck = stuck or bool(text[: marker.start()][-1:].strip())
         pos, number = marker.end(), number + 1
     items.append(text[pos:])
-    if number < 3:
-        return text  # no list, or one item: nothing to split
+    if number < 3 or not stuck:
+        return text  # no list, one item, or a list that needs no repair
     items = [item.strip() for item in items]
     return "\n".join(f"https://{i}" if _is_bare_address(i) else i for i in items)
 

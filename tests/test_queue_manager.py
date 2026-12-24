@@ -1008,8 +1008,11 @@ def test_a_sentence_with_a_numbered_step_does_not_cut_its_link():
         "1. https://a.example/v2. https://docs.example explains it.\n2. https://b.example/next",
     ):
         assert "https://a.example/v" not in split_glued_list(whole).split()
-    tool = "Step 1. Download https://a.example/v2. Node.js is required."
-    assert split_glued_list(tool) == tool
+    for intact in (
+        "Step 1. Download https://a.example/v2. Node.js is required.",
+        "Attachments:\n1. budget.xlsx\n2. slides.pptx",
+    ):
+        assert split_glued_list(intact) == intact
     across = "1. https://a.example/42\n2. https://a.example/123.\n\nhttps://b.example says how."
     assert "https://a.example/123." in split_glued_list(across).split()
     assert "https://Node.js" not in split_glued_list("1. Node.js 2. https://b.example/x")
