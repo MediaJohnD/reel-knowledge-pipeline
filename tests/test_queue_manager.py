@@ -1015,4 +1015,5 @@ def test_a_sentence_with_a_numbered_step_does_not_cut_its_link():
         assert split_glued_list(intact) == intact
     across = "1. https://a.example/42\n2. https://a.example/123.\n\nhttps://b.example says how."
     assert "https://a.example/123." in split_glued_list(across).split()
+    assert "https://" not in split_glued_list("Attached: 1. budget.xlsx 2. slides.pptx")
     assert "https://Node.js" not in split_glued_list("1. Node.js 2. https://b.example/x")

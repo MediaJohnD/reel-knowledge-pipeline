@@ -496,25 +496,25 @@ def split_glued_list(text: str) -> str:
     address, and only when that number stands nowhere on its own. An item that is only an
     address without "https://" gets one.
     """
-    items, pos, number, stuck = [], 0, 1, False
+    items, pos, number, broken = [], 0, 1, False
     while marker := (
         re.compile(rf"(?<!\S){number}\.\s+(?=\S)").search(text, pos)
         or re.compile(rf"{number}\.[^\S\n]+(?={_ADDRESS})").search(text, pos)
     ):
         items.append(text[pos : marker.start()])
-        stuck = stuck or bool(text[: marker.start()][-1:].strip())
+        line = text[: marker.start()].rpartition("\n")[2]
+        broken = broken or (number > 1 and bool(line.strip()))
         pos, number = marker.end(), number + 1
     items.append(text[pos:])
-    if number < 3 or not stuck:
-        return text  # no list, one item, or a list that needs no repair
+    if number < 3 or not broken:
+        return text  # no list, one item, or a list with its line breaks intact
     items = [item.strip() for item in items]
     return "\n".join(f"https://{i}" if _is_bare_address(i) else i for i in items)
 
 
 def _is_bare_address(text: str) -> bool:
-    """`c.example/x`, but not a file or tool name such as `Node.js`."""
-    ending = text.split("/")[0].rsplit(".", 1)[-1].lower()
-    return bool(_BARE_URL.fullmatch(text)) and ending not in _FILE_LIKE_ENDINGS
+    """`c.example/x`. Without a path it could be a file: `Node.js`, `budget.xlsx`."""
+    return "/" in text and bool(_BARE_URL.fullmatch(text))
 
 
 def _embedded_urls(text: str) -> list[str]:
