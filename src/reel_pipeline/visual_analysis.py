@@ -492,6 +492,50 @@ def _contained(short: str, long: str) -> bool:
     return short != long and f" {short} " in f" {long} "
 
 
+# A web address in a line: a name of 4+ characters, a dot and an ending in lower case.
+# Shorter names are nearly always the tail of an address behind something ("bs.org").
+# "@" is allowed: OCR reads an underlined p as one ("cloud@eeps.com").
+_ADDRESS = re.compile(r"(?<![\w@.-])(?:[\w@-]+\.)*[\w@-]{4,}\.[a-z]{2,6}(?![\w-])")
+_LOOKALIKES = str.maketrans("il1|0", "llllo")
+
+
+def _addresses(line: str) -> list[str]:
+    return [a.lower().translate(_LOOKALIKES) for a in _ADDRESS.findall(line)]
+
+
+def _squash(line: str) -> str:
+    """Letters and digits only, with letters OCR confuses made equal."""
+    return re.sub(r"[^a-z0-9]", "", line.lower().translate(_LOOKALIKES))
+
+
+def _partial_reading(line: str, full: str) -> bool:
+    """True when `line` is `full` with part of it covered, cut off or misread.
+    `full` must hold a web address: in a list of sites, a person standing in
+    front of it hides the end of a row in most frames."""
+    whole, part = _addresses(full), _squash(line)
+    if line == full or not whole or not part or len(part) >= len(_squash(full)):
+        return False
+    own = _addresses(line)
+    if own:  # "Venture capital Icareers.com" of "... venturecapitalcareers.com"
+        return all(any(w != a and w.endswith(a) for w in whole) for a in own)
+    if len(part) < 4:
+        return False
+    if any(_squash(w).endswith(part) for w in whole):  # "bs.org" of "techsalesjobs.org"
+        return True
+    start = _squash(full)[: len(part)]
+    return difflib.SequenceMatcher(None, part, start).ratio() >= 0.8
+
+
+def _different_sites(a: str, b: str) -> bool:
+    """Rows of a list of sites look alike ("... jobs -> ...jobs.com") but each is its own."""
+    first, second = _addresses(a), _addresses(b)
+    if not first:
+        return False
+    return not any(
+        difflib.SequenceMatcher(None, x, y).ratio() >= 0.85 for x in first for y in second
+    )
+
+
 def merge_ocr(
     timed: list[tuple[float, str]], known_text: str | None = None
 ) -> tuple[list[OnScreenText], float]:
@@ -505,6 +549,8 @@ def merge_ocr(
       stays on screen for 3+ frames (titles, UI, handles) and reads as text.
     - Without it (no speech), a line is kept when read in 2+ frames or when it
       reads as a sentence.
+    - Either way, a line with a web address is kept: lists of sites are often
+      shown and never said. Partial readings of that row are dropped.
     Near repeats (a letter misread) fold into the first reading, and a caption
     that builds up word by word keeps only its fullest version.
     """
@@ -540,11 +586,17 @@ def merge_ocr(
     for key, lines in readings.items():
         seen[key][1] = max(
             lines,
-            key=lambda ln: (_known_share(ln, vocab) if vocab else 0.0, lines.count(ln)),
+            key=lambda ln: (
+                bool(_addresses(ln)),
+                _known_share(ln, vocab) if vocab else 0.0,
+                lines.count(ln),
+            ),
         )
 
     def keep(key: str) -> bool:
         line, frames = seen[key][1], seen[key][2]
+        if _addresses(line):
+            return True
         if vocab is None:
             return frames >= 2 or _wordy(line)
         tokens = _tokens(line)
@@ -555,6 +607,15 @@ def merge_ocr(
         return frames >= 3 and (_known_share(line, vocab) >= 0.5 or _wordy(line))
 
     kept = [k for k in order if keep(k)]
+    with_address = [seen[k][1] for k in kept if _addresses(seen[k][1])]
+
+    def covered_row(k: str) -> bool:
+        line = seen[k][1]
+        if vocab and not _addresses(line) and _known_share(line, vocab) == 1.0:
+            return False  # a spoken caption that happens to start like a row
+        return any(_partial_reading(line, w) for w in with_address)
+
+    kept = [k for k in kept if not covered_row(k)]
 
     # A title that stays up reads slightly differently from frame to frame
     # ("5 RUES I GIVE SO THEY CAN"); drop a weaker variant of a line that was
@@ -562,6 +623,7 @@ def merge_ocr(
     def variant(k: str) -> bool:
         return any(
             o != k
+            and not _different_sites(seen[k][1], seen[o][1])
             and seen[o][2] >= 2 * seen[k][2]
             and seen[o][0] - 1.0 <= seen[k][0] <= seen[o][3] + 1.0
             and difflib.SequenceMatcher(None, o, k).ratio() >= 0.6

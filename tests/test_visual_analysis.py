@@ -254,6 +254,38 @@ def test_a_said_word_shown_big_is_kept():
     assert [i.text for i in items] == ["FLAT"]
 
 
+def test_a_list_of_sites_is_kept_when_only_the_last_frame_shows_it_whole():
+    """Two job board reels (2026-12-24): the speaker says "use this list" and stands in
+    front of it. One- and two-word rows were dropped although OCR had read them."""
+    covered = "Accounting -> auditfriendly.co\nTech sales job\nVenture capital Icareers.com\nbs.org"
+    whole = (
+        "Accounting -> auditfriendly.co\nTech sales jobs -> techsalesjobs.org\n"
+        "Venture capital -> venturecapitalcareers.com\nJobspresso (jobspresso.co)"
+    )
+    timed = [(t / 2, covered) for t in range(8)] + [(4.0, whole)]
+    for said in ("Stop using LinkedIn. Use this list instead.", None):
+        items, _ = va.merge_ocr(timed, known_text=said)
+        assert [i.text for i in items] == [
+            "Accounting -> auditfriendly.co",
+            "Tech sales jobs -> techsalesjobs.org",
+            "Venture capital -> venturecapitalcareers.com",
+            "Jobspresso (jobspresso.co)",
+        ]
+
+
+def test_similar_rows_of_a_list_are_not_variants_of_one_title():
+    timed = [(t / 2, "Design jobs -> woodyjobs.com") for t in range(8)]
+    timed.append((4.0, "Design jobs -> woodyjobs.com\nAI jobs -> nextaijobs.com"))
+    items, _ = va.merge_ocr(timed, known_text="Use this list instead.")
+    assert [i.text for i in items] == ["Design jobs -> woodyjobs.com", "AI jobs -> nextaijobs.com"]
+
+
+def test_a_spoken_caption_that_starts_like_a_row_is_kept():
+    timed = [(0.0, "Remote jobs -> careerhound.io"), (1.0, "A REMOTE JOB")]
+    items, _ = va.merge_ocr(timed, known_text="If you want a remote job this year")
+    assert [i.text for i in items] == ["Remote jobs -> careerhound.io", "A REMOTE JOB"]
+
+
 def test_an_impossible_speaking_rate_is_not_shown(tmp_path, monkeypatch):
     monkeypatch.setattr(va, "probe_duration", lambda path: 8.6)
     monkeypatch.setattr(va, "scene_scores", lambda path: [])

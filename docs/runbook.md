@@ -132,6 +132,10 @@ uv run python -m reel_pipeline.cli visual-preview "https://www.instagram.com/ree
 uv run python -m reel_pipeline.cli visual-preview "C:/path/to/vault/note.md"
 ```
 
+A line with a web address is always kept, even when it is never said and shows in one frame
+(lists of job boards or tools the speaker only points at). Partial readings of the same row are
+dropped. An underlined `p` can come out as `@` (`cloud@eeps.com`).
+
 Turn it off with `visual: enabled: false`. Notes written before this change
 are not rewritten.
 
