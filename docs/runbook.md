@@ -76,6 +76,13 @@ description flows through the exact same enrichment/note/skill pipeline as a
 video transcript. Large carousels (many images) take proportionally longer
 and use more context; this is expected, not a bug.
 
+### Threads posts
+
+A Threads link saves the post, the author's own replies under it (up to 15) and every
+picture in them (up to 30). Other people's replies are left out. Finding the replies needs
+`text_capture.render_fallback`; with it off, or when Threads shows a login page, the first
+post is saved and the note says what is missing. Videos in a thread are named, not read.
+
 ### Re-capturing carousels saved before the `img_index` fix
 
 Before 2026-11-01 a carousel link with `img_index` could capture only part of

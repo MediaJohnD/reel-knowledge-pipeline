@@ -150,7 +150,8 @@ class ImageDescriptionConfig(BaseModel):
     # /openai/v1/models - most Groq text models do NOT support images) when
     # "groq".
     model: str = "lfm3-vl:2b-16k"
-    max_tokens: int = 1024
+    # 1024 cut off three pages of dense text (a posted guide, 2026-12-24).
+    max_tokens: int = 4096
     # Vision works on "ollama", "anthropic", "gemini", or "groq"
     # (describe_images() in llm_client.py) - some providers have no vision path wired
     # in here. Defaults to null, meaning "use llm.provider" - only set this

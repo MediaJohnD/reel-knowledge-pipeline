@@ -86,7 +86,8 @@ from reel_pipeline.validators import validate_url
 
 logger = get_logger(__name__)
 
-_CAPTION_MAX_CHARS = 3000
+# Room for a Threads post with 15 replies of 500 characters each.
+_CAPTION_MAX_CHARS = 8000
 # Below this, a media page's text is a login wall or a stub rather than the post.
 _MEDIA_TEXT_FALLBACK_MIN_CHARS = 200
 
