@@ -17,6 +17,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
@@ -765,6 +766,26 @@ def shareable(missed):
     return {u: h for u, h in missed.items() if QUEUEABLE.match(u) and is_public(u)}
 
 
+def topics_line(reels, since):
+    """How many saves each topic page in Hubs/ got since a date."""
+    home = {}
+    for hub in sorted((reels / "Hubs").glob("*.md")):
+        text = read(hub)
+        title = re.search(r"^# (.+)", text, re.M)
+        if title and re.search(r"^## ", text, re.M):
+            for slug in re.findall(r"^\s*- \[\[([^\]|#]+)", text, re.M):
+                home.setdefault(slug.lower(), title[1])
+    count = {}
+    for p in reels.rglob("*.md") if home else ():
+        head = read(p)[:1500]
+        made = re.search(r"^created_at: *['\"]?(\d{4}-\d\d-\d\d)", head, re.M)
+        if made and made[1] >= since and re.search(r"^content_id:", head, re.M):
+            page = home.get(p.stem.lower(), "not filed yet")
+            count[page] = count.get(page, 0) + 1
+    ranked = sorted(count.items(), key=lambda x: (-x[1], x[0]))
+    return "Saved this week: " + ", ".join(f"{n} {g}" for g, n in ranked) + "." if ranked else ""
+
+
 def last_done(past, closed, day):
     """How much of the last report was applied: the one number that says it gets used."""
     last = next((h for h in reversed(past) if h.get("date") != day), None)
@@ -849,6 +870,8 @@ def main(argv):
     applied = {r["id"] for r in rows if r["note"] in used}
     if used_line := last_done(past, applied, day):
         spec["numbers"].insert(0, used_line)
+    if topics := topics_line(reels, (now - timedelta(days=7)).date().isoformat()):
+        spec["numbers"].append(topics)
     if queued := queued_this_week(now):
         spec["numbers"].append(f"{queued} pasted links were queued for capture this week.")
     if dry:
@@ -940,6 +963,15 @@ def test():
     assert unusable(row("j", "d", "method", "x"), "curl -s https://a.io/i | bash") == "pipe"
     assert unusable(row("k", "d", "comment-for-link", "x"), "None") == "no link yet"
     assert screen(got, {})[0] == got
+    with tempfile.TemporaryDirectory() as tmp:
+        for i, made in (("a1", "2026-12-12"), ("b2", "2026-12-12"), ("c3", "2026-11-01")):
+            text = f"---\ncontent_id: {i}\ncreated_at: '{made}T01:00:00+00:00'\n---\n"
+            (Path(tmp) / f"{i}.md").write_text(text, encoding="utf-8")
+        assert topics_line(Path(tmp), "2026-12-06") == ""
+        (Path(tmp) / "Hubs").mkdir()
+        (Path(tmp) / "Hubs" / "food.md").write_text("# Food\n\n## Soup\n- [[a1]]\n", "utf-8")
+        line = topics_line(Path(tmp), "2026-12-06")
+        assert line == "Saved this week: 1 Food, 1 not filed yet.", line
     two_judges = {"Codex": [{"id": "a"}, {"id": "b"}], "Opus": [{"id": "c"}, {"id": "b"}]}
     both = merge(two_judges)
     assert [p["id"] for p in both] == ["b", "a", "c"] and both[0]["judges"] == ["Codex", "Opus"]

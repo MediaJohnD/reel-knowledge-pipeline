@@ -254,6 +254,124 @@ def test_auto_hub_links_unhubbed_notes(tmp_path, monkeypatch):
     ]  # idempotent
 
 
+def _hub_vault(tmp_path, monkeypatch, titles, hub_text):
+    """Saved notes, one hub, and a fake model answering from a dict keyed by title."""
+    import json
+
+    from reel_pipeline import llm_client
+
+    settings = Settings(project_root=tmp_path)
+    manager = QueueManager(settings)
+    slugs = {
+        t: _write_done_record(settings, manager, f"c{n}", t).stem for n, t in enumerate(titles)
+    }
+    hub = settings.vault_dir / "Hubs" / "food.md"
+    hub.parent.mkdir()
+    hub.write_text(hub_text, encoding="utf-8")
+    picks = {}
+
+    def answer(_settings, prompt, **_k):
+        (tmp_path / "prompt.txt").write_text(prompt, encoding="utf-8")
+        return json.dumps({slugs[t]: pick for t, pick in picks.items()})
+
+    monkeypatch.setattr(llm_client, "call_llm", answer)
+    return settings, slugs, hub, picks
+
+
+def test_auto_hub_stacks_repeats_and_uses_a_second_topic(tmp_path, monkeypatch):
+    from reel_pipeline.vault_organizer import auto_hub
+
+    text = "# Food\n\n## Pans\n- **Zorb Pan** (2 saves)\n  - [[x]]\n  - [[y]]\n\n## Soup\n"
+    titles = ["Zorb Pan Review", "Miso One", "Miso Two", "Rice"]
+    settings, slugs, hub, picks = _hub_vault(tmp_path, monkeypatch, titles, text)
+    picks |= {
+        "Zorb Pan Review": {"section": "food/Pans", "also": "food/Soup", "subject": "zorb pan"},
+        "Miso One": {"section": "food/Soup", "also": None, "subject": "Miso"},
+        "Miso Two": {"section": "food/Soup", "also": None, "subject": "miso"},
+        "Rice": {"section": "food/Soup", "also": None, "subject": "Miso"},  # borrowed name
+    }
+
+    auto_hub(settings)
+
+    # the names in use are offered, so a repeat gets the same one and stacks
+    assert "exactly: Zorb Pan\n" in (tmp_path / "prompt.txt").read_text(encoding="utf-8")
+    pans, soup = hub.read_text(encoding="utf-8").split("## Soup")
+    assert f"- **Zorb Pan** (3 saves)\n  - [[{slugs['Zorb Pan Review']}]]\n  - [[x]]" in pans
+    assert f"- [[{slugs['Zorb Pan Review']}]]" in soup
+    assert "(2 saves)" in soup and f"  - [[{slugs['Miso One']}]]" in soup
+    assert f"\n- [[{slugs['Rice']}]]" in soup
+
+
+def test_auto_hub_lists_what_no_page_took_and_tries_it_again(tmp_path, monkeypatch):
+    from reel_pipeline.vault_organizer import auto_hub
+
+    settings, slugs, hub, picks = _hub_vault(
+        tmp_path, monkeypatch, ["Rice", "Chess"], "# Food\n\n## Soup\n"
+    )
+    # a save listed only on a page without sections still has to be filed
+    index = f"# Index\n- [[food]]\n- [[{slugs['Chess']}]]\n"
+    (hub.parent / "index.md").write_text(index, encoding="utf-8")
+    waiting = hub.parent / "not-filed-yet.md"
+    picks |= {"Rice": {"section": "food/Soup"}, "Chess": {"section": None}}
+    auto_hub(settings)
+    assert f"- [[{slugs['Chess']}]]" in waiting.read_text(encoding="utf-8")
+    assert slugs["Rice"] not in waiting.read_text(encoding="utf-8")
+
+    picks |= {"Chess": {"section": "index/Index"}}  # a page without sections takes nothing
+    auto_hub(settings)
+    assert waiting.is_file()
+
+    picks |= {"Chess": {"section": "food/Soup"}}
+    auto_hub(settings)
+    assert not waiting.exists()
+    assert hub.read_text(encoding="utf-8").count("[[") == 2
+
+
+def test_auto_hub_lists_every_save_when_the_model_fails(tmp_path, monkeypatch):
+    from reel_pipeline import llm_client
+    from reel_pipeline.vault_organizer import auto_hub
+
+    settings, slugs, hub, _ = _hub_vault(
+        tmp_path, monkeypatch, ["Rice", "Chess", "Tea"], "# Food\n\n## Soup\n"
+    )
+    calls = []
+
+    def broken(*_a, **_k):
+        calls.append(1)
+        raise RuntimeError("no model")
+
+    monkeypatch.setattr(llm_client, "call_llm", broken)
+    changes = auto_hub(settings, batch=1)
+
+    assert len(calls) == 2 and "no model" in changes[0]
+    waiting = (hub.parent / "not-filed-yet.md").read_text(encoding="utf-8")
+    assert all(slug in waiting for slug in slugs.values())
+
+
+def test_a_link_sent_again_is_counted_on_its_page(tmp_path, monkeypatch):
+    from reel_pipeline.models import QueueSource
+    from reel_pipeline.vault_organizer import auto_hub
+
+    settings, slugs, hub, picks = _hub_vault(tmp_path, monkeypatch, ["Rice"], "# Food\n\n## Soup\n")
+    picks |= {"Rice": {"section": "food/Soup"}}
+    manager = QueueManager(settings)
+    url = "https://www.youtube.com/watch?v=abcdefghijk"
+    record = manager.add_url(url, QueueSource.WEBHOOK)
+    manager.add_url(url, QueueSource.WEBHOOK)
+    manager.queue_file.write_text(url + "\n", encoding="utf-8")
+    manager.sync_queue_file_into_state()
+    manager.add_url(url, QueueSource.COMMENT_GATE)  # found in a DM, not sent by the owner
+    assert QueueManager(settings).load_state()[record.content_id].resent == 2
+
+    def point_at_note(state):
+        state[record.content_id].note_path = str(settings.vault_dir / f"{slugs['Rice']}.md")
+
+    manager.mutate_state(point_at_note)
+    auto_hub(settings)
+    auto_hub(settings)
+    assert hub.read_text(encoding="utf-8").count("(sent 3 times)") == 1
+
+
 def test_duplicate_finder_matches_on_the_pipeline_dedup_key(tmp_path):
     """Exact source_url equality missed a utm or capitalization variant of the same page,
     so the nightly check could report "no duplicates" while two notes covered one repo."""
@@ -276,3 +394,24 @@ def test_duplicate_finder_matches_on_the_pipeline_dedup_key(tmp_path):
 
     assert len(findings) == 1
     assert "a.md" in findings[0] and "b.md" in findings[0] and "c.md" not in findings[0]
+
+
+def test_a_save_only_pointed_at_is_still_filed(tmp_path, monkeypatch):
+    from reel_pipeline.vault_organizer import auto_hub
+
+    text = "# Food\n\nStart with [[rice]].\n\n## Soup\n\n## See Also\n- [[rice]]\n"
+    settings, slugs, hub, picks = _hub_vault(tmp_path, monkeypatch, ["Rice"], text)
+    picks |= {"Rice": {"section": "food/Soup"}}
+
+    auto_hub(settings)
+
+    assert slugs["Rice"] == "rice"
+    assert "## Soup\n- [[rice]]\n" in hub.read_text(encoding="utf-8")
+
+
+def test_a_short_name_inside_a_longer_word_is_not_the_subject():
+    from reel_pipeline.vault_organizer import _is_about
+
+    assert not _is_about("Go", "Google search tips")
+    assert _is_about("Go", "Learn Go in a day")
+    assert _is_about("Prompt Cowboys", "PromptCowboy writes prompts")

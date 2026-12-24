@@ -76,6 +76,13 @@ description flows through the exact same enrichment/note/skill pipeline as a
 video transcript. Large carousels (many images) take proportionally longer
 and use more context; this is expected, not a bug.
 
+### Threads posts
+
+A Threads link saves the post, the author's own replies under it (up to 15) and every
+picture in them (up to 30). Other people's replies are left out. Finding the replies needs
+`text_capture.render_fallback`; with it off, or when Threads shows a login page, the first
+post is saved and the note says what is missing. Videos in a thread are named, not read.
+
 ### Re-capturing carousels saved before the `img_index` fix
 
 Before 2026-11-01 a carousel link with `img_index` could capture only part of
@@ -92,6 +99,52 @@ Run it by hand only. It takes at most 2 posts per day and halts for 24 hours on
 a failure, to keep Instagram volume low. Progress is in
 `data/review/carousel-recapture.json`. A failed post also adds a line to
 `needs-attention.txt`, as any failed item does.
+
+## Frames, on-screen text and editing style (videos)
+
+Every video note gets a `## Visuals` section above the transcript (added
+2026-12-15, `visual_analysis.py`, settings under `visual:`):
+
+- a labelled contact sheet of 12 frames, saved to
+  `_attachments/reel-frames/<content_id>.jpg` in the vault and embedded;
+- on-screen text with the time it first shows (captions, titles, code on
+  screen), read from two frames a second, each also read as a copy that keeps
+  only near-white text (thin white captions over bright shots). A line is kept
+  when most of its words were said or are in the post's caption, or when it
+  stays on screen for over a second; misreads and word-by-word fragments are
+  dropped;
+- editing and pacing: cuts per minute, median, shortest and longest shot,
+  share of shots under a second, cuts in the first 3 seconds, loudness
+  (LUFS), silence share, spoken words per minute and the colour palette.
+
+The on-screen text and the pacing summary are also passed to enrichment, so
+summaries and skills can use them. Frontmatter gains `cuts_per_minute` and
+`median_shot_seconds`.
+
+For YouTube, where the normal download is audio only, one 720p copy with
+sound is fetched for this step. It all runs locally with ffmpeg on the CPU,
+so the GPU stays free. OCR uses
+Windows' built-in OCR (Microsoft, `Windows.Media.Ocr`) on Windows, or
+Tesseract (Apache-2.0, maintained under Google's GitHub org) where it is
+installed; RapidOCR is not used. If neither is there, the section says
+"(not read)" and the rest still runs. Any failure in this step is logged as
+`visual analysis skipped` and the item finishes as before.
+
+Try it on one video, a reel URL or a saved note without touching the queue,
+state or vault:
+
+```bash
+uv run python -m reel_pipeline.cli visual-preview "path/to/video.mp4"
+uv run python -m reel_pipeline.cli visual-preview "https://www.instagram.com/reel/..."
+uv run python -m reel_pipeline.cli visual-preview "C:/path/to/vault/note.md"
+```
+
+A line with a web address is always kept, even when it is never said and shows in one frame
+(lists of job boards or tools the speaker only points at). Partial readings of the same row are
+dropped. An underlined `p` can come out as `@` (`cloud@eeps.com`).
+
+Turn it off with `visual: enabled: false`. Notes written before this change
+are not rewritten.
 
 ## Monthly link and repo audits
 
@@ -131,6 +184,20 @@ that need a fee, account, profile or application are screened out. The run also 
 `90-Archive/Agent Inbox/<date> Reel Picks to Apply.md`: an agent applies each pick to the project's
 working note, and the next report counts how many were applied. The owner ticks nothing.
 Run by hand: `uv run python scripts/weekly_report.py` (`--no-llm`, `--no-scan`).
+
+## Saves by topic
+
+`organize-vault` (nightly) files every new save onto a topic page in `Hubs/`. Your pages are the
+list of topics: each `## ` heading is one, so add, rename or split them there.
+
+- Every save is listed. One that no page took is in `Hubs/not-filed-yet.md` and is tried again on
+  the next run.
+- Saves about the same thing share a line with a count. A link sent more than once says how often,
+  counted from the day this shipped.
+- A page without `## ` headings (an index, or an old page kept so its links work) gets no saves, and
+  a save listed only there is still filed.
+- What each save is about is kept in `data/review/hub_subjects.json`.
+- The weekly report adds one line with how many saves each page got.
 
 ## Ingesting content
 

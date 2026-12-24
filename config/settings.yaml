@@ -214,7 +214,7 @@ skill_writer:
 # vision_waterfall above for the measurements).
 image_description:
   model: lfm3-vl:2b-16k
-  max_tokens: 1024
+  max_tokens: 4096
   provider: ollama
   # A carousel longer than this is described in several calls and the results
   # joined. Sending 20 images at once measured 20667 prompt tokens against
@@ -358,6 +358,31 @@ comment_gate:
   max_attempts: 3
   max_button_presses: 2
   reply_keyword: true             # type the reel's keyword back once when the bot asks (2026-10-02)
+
+# Frame, on-screen text and editing analysis for videos (visual_analysis.py,
+# added 2026-12-15, ideas adapted from claude-eyes, MIT). Runs fully on this
+# machine with ffmpeg on the CPU: a labelled contact sheet saved to the vault,
+# OCR of captions and on-screen text, cut detection and pacing (cuts per
+# minute, shot lengths, loudness, silence, colour palette). Nothing is
+# uploaded. OCR uses Windows' built-in OCR on Windows, else Tesseract if it is
+# on PATH, else it is skipped. A failure here never fails the item.
+visual:
+  enabled: true
+  fetch_video: true               # audio-only downloads fetch a 720p copy for the frames
+  max_duration_seconds: 600       # longer videos skip this step
+  ocr_backend: auto               # auto | windows | tesseract | none
+  ocr_fps: 2.0
+  ocr_max_frames: 90
+  ocr_white_text_pass: true       # also read near-white text isolated as dark on white
+  ocr_white_level: 235
+  sheet_frames: 12
+  sheet_columns: 4
+  sheet_tile_width: 240
+  attachments_subdir: _attachments/reel-frames
+  cut_threshold: 0.3              # scene score that always counts as a cut
+  cut_min_score: 0.08             # smaller spikes count when they stand out locally
+  cut_local_ratio: 4.0
+  min_shot_seconds: 0.5           # closer cuts count once
 
 # Automatic disk/log housekeeping - runs at the top of every run_once() (so it
 # fires on every webhook hit / queue check, no separate cron job needed). Set
