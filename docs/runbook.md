@@ -212,11 +212,19 @@ A phone save reaches its list within minutes, because the webhook runs `organize
 - Once the lists exist, the Loop Digest's session brief names them, so a Claude Code session that
   gets the brief knows where to look. A scheduled job, a cloud agent or any other tool needs one
   line in its own instructions, or its list is written and nobody opens it.
+- Brands that publish on their own get separate lists. Under the page's title, `**Separate lists:**
+  Corner Cafe, Noodle Bar` gives each name its own `<name>-list.md` of that page and writes no
+  shared one. Under a topic heading, the same line says who gets that topic; on a page without the
+  line under its title, the shared list keeps the topic too. The names live in the vault only, never
+  in this repo, and are not sent to the model that files saves.
+- A brand's list counts only answers that name it: `Reel used by Corner Cafe: [[note]]` or
+  `Reel passed by Corner Cafe: [[note]], why`. The save stays waiting for the other brands. A link or
+  answer with no brand, or a misspelled one, is shown at the end of the overview.
 - An agent answers in the note where it did the work, on a line of its own:
   `Reel used: [[note]]` or `Reel passed: [[note]], why`. Any vault note outside the reels folder
   counts, so cloud agents that may only write to an inbox can answer too.
-- A link from a working note, or a recurring job whose instructions open the reel, also counts as
-  used. The weekly report goes by the same rule (`used_places` in `agent_lists.py`).
+- On a shared list, a link from a working note, or a recurring job whose instructions open the reel,
+  also counts as used. The weekly report counts a use by anyone (`used_places` in `agent_lists.py`).
 - Nothing is dropped. What a list leaves out is on its topic page, and a thing saved again after it
   was used comes back to the list.
 

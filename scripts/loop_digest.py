@@ -240,8 +240,9 @@ def lists_line(folder):
         return ""
     return (
         "[Before a job on one of these, open `20-Resources/Reels/Agent Lists/<name>-list.md`, use"
-        " a save that fits, and write `Reel used: [[note]]` or `Reel passed: [[note]], why` in the"
-        f" note where you did the work: {', '.join(names)}.]"
+        " a save that fits, and add the `Reel used` or `Reel passed` line that page shows to the"
+        " note where you did the work. For a brand's content, only that brand's own list:"
+        f" {', '.join(names)}.]"
     )
 
 
@@ -468,7 +469,7 @@ def test():
         for name in ("travel-list", "food-list", "Agent lists overview"):
             (folder / f"{name}.md").write_text("x", encoding="utf-8")
         line = lists_line(folder)
-        assert line.endswith("did the work: food, travel.]"), line
+        assert line.endswith("own list: food, travel.]"), line
         long = brief([("x", "STALE", "1 -> 2")], [], [("t" * 300, 1)] * 12, [], lists=line)
         assert len(long) <= BRIEF_MAX and line in long and long.endswith("x: 1 -> 2")
         when = datetime(2026, 11, 1, tzinfo=UTC)

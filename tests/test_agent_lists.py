@@ -189,3 +189,110 @@ def test_a_job_that_opens_a_reel_counts_as_using_it(vault):
     job.mkdir(parents=True)
     (job / "SKILL.md").write_text("read `20-Resources/Reels/rice.md` first", encoding="utf-8")
     assert used_places(root, reels, root / "jobs") == {"rice": ["the job weekly-menu"]}
+
+
+TWO_BRANDS = "**Separate lists:** Corner Cafe, Noodle Bar.\n\n"
+
+
+def _read_list(reels: Path, name: str) -> str:
+    return (reels / FOLDER / f"{name}.md").read_text(encoding="utf-8")
+
+
+def test_brands_get_their_own_list_and_their_own_record(vault):
+    root, reels, settings = vault
+    for slug in ("rice", "miso"):
+        _save(reels, slug, "2026-12-20")
+    _hub(reels, f"{TWO_BRANDS}## Soup\n- [[rice]]\n- [[miso]]\n")
+    (root / "12-Areas").mkdir()
+    (root / "12-Areas" / "Menu.md").write_text(
+        "- **Reel used by corner-cafe:** [[rice]]\nReel passed by Noodle Bar: [[rice]], too slow\n",
+        encoding="utf-8",
+    )
+
+    write_agent_lists(settings, now=NOW)
+    cafe, noodle = _read_list(reels, "corner-cafe-list"), _read_list(reels, "noodle-bar-list")
+
+    assert not (reels / FOLDER / "food-list.md").exists()  # nothing is pooled
+    assert "- [[rice]] in [[Menu]]" in cafe and "[[rice]]" not in _waiting(cafe)
+    assert "- [[rice]] in [[Menu]]: too slow" in noodle and "## Used\n\n(none)" in noodle
+    assert "[[miso]]" in _waiting(cafe) and "[[miso]]" in _waiting(noodle)
+    assert "`Reel used by Corner Cafe: [[" in cafe and "Noodle" not in cafe
+    overview = _read_list(reels, OVERVIEW)
+    assert "| [[corner-cafe-list]] | Corner Cafe | 2 | 2 | 1 | 0 |" in overview
+    assert "| [[noodle-bar-list]] | Noodle Bar | 2 | 2 | 0 | 1 |" in overview
+    assert "which brand" not in overview
+    assert used_places(root, reels, root / "none") == {"rice": ["[[Menu]]"]}
+
+
+def test_a_topic_can_go_to_a_brand_and_stay_on_the_shared_list(vault):
+    root, reels, settings = vault
+    for slug in ("rice", "miso", "tofu"):
+        _save(reels, slug, "2026-12-20")
+    _hub(
+        reels,
+        "## Soup\n**Separate lists:** Noodle Bar\n- [[rice]]\n- [[miso]]\n\n## Pans\n- [[tofu]]\n",
+    )
+    (root / "11-Projects").mkdir()
+    (root / "11-Projects" / "Menu.md").write_text(
+        "Reel used by Noodle Bar: [[rice]]\nReel used: [[miso]]\n", encoding="utf-8"
+    )
+
+    shared, _ = _lists(settings, reels)
+    noodle = _read_list(reels, "noodle-bar-list")
+
+    # each answer counts on one list only, though both notes are links in a working note
+    assert "[[rice]]" in _waiting(shared) and "[[miso]]" not in _waiting(shared)
+    assert "[[rice]]" not in _waiting(noodle) and "[[miso]]" in _waiting(noodle)
+    assert "[[tofu]]" in shared and "tofu" not in noodle
+
+
+def test_a_use_without_a_known_brand_is_shown_instead_of_lost(vault):
+    root, reels, settings = vault
+    for slug in ("rice", "miso", "tofu"):
+        _save(reels, slug, "2026-12-20")
+    _hub(reels, f"{TWO_BRANDS}## Soup\n- [[rice]]\n- [[miso]]\n- [[tofu]]\n")
+    (root / "11-Projects").mkdir()
+    (root / "11-Projects" / "Menu.md").write_text(
+        "from [[rice]]\nReel used by Corner Caffe: [[miso]]\n", encoding="utf-8"
+    )
+
+    write_agent_lists(settings, now=NOW)
+
+    assert "[[rice]]" in _waiting(_read_list(reels, "corner-cafe-list"))
+    overview = _read_list(reels, OVERVIEW)
+    assert "- [[rice]] in [[Menu]]: on the lists of Corner Cafe, Noodle Bar" in overview
+    assert "- [[miso]] in [[Menu]]: no list is called Corner Caffe" in overview
+    assert "[[tofu]]" not in overview
+
+
+def test_a_save_that_was_passed_in_a_working_note_is_not_used(vault):
+    root, reels, settings = vault
+    _save(reels, "rice", "2026-12-20")
+    _hub(reels, "## Soup\n- [[rice]]\n")
+    (root / "11-Projects").mkdir()
+    (root / "11-Projects" / "Menu.md").write_text("Reel passed: [[rice]], why", encoding="utf-8")
+
+    assert "| 1 | 1 | 0 | 1 |" in _lists(settings, reels)[1]
+    assert used_places(root, reels, root / "none") == {}
+
+
+def test_filing_a_new_save_leaves_the_separate_lists_line_alone(vault, monkeypatch):
+    from reel_pipeline import llm_client
+    from reel_pipeline.vault_organizer import auto_hub
+
+    _, reels, settings = vault
+    _save(reels, "rice", "2026-12-20")
+    _hub(reels, f"{TWO_BRANDS}## Soup\n**Separate lists:** Noodle Bar\n\n## Pans\n")
+    asked = []
+
+    def answer(_settings, prompt, **_):
+        asked.append(prompt)
+        return '{"rice": {"section": "food-hub/Soup", "also": null, "subject": null}}'
+
+    monkeypatch.setattr(llm_client, "call_llm", answer)
+    auto_hub(settings)
+    write_agent_lists(settings, now=NOW)
+
+    assert "[[rice]]" in _waiting(_read_list(reels, "noodle-bar-list"))
+    assert "Noodle" not in asked[0]  # the model that files saves never sees who a list is for
+    assert "rice" not in _read_list(reels, "corner-cafe-list")
