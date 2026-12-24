@@ -185,6 +185,20 @@ that need a fee, account, profile or application are screened out. The run also 
 working note, and the next report counts how many were applied. The owner ticks nothing.
 Run by hand: `uv run python scripts/weekly_report.py` (`--no-llm`, `--no-scan`).
 
+## Saves by topic
+
+`organize-vault` (nightly) files every new save onto a topic page in `Hubs/`. Your pages are the
+list of topics: each `## ` heading is one, so add, rename or split them there.
+
+- Every save is listed. One that no page took is in `Hubs/not-filed-yet.md` and is tried again on
+  the next run.
+- Saves about the same thing share a line with a count. A link sent more than once says how often,
+  counted from the day this shipped.
+- A page without `## ` headings (an index, or an old page kept so its links work) gets no saves, and
+  a save listed only there is still filed.
+- What each save is about is kept in `data/review/hub_subjects.json`.
+- The weekly report adds one line with how many saves each page got.
+
 ## Ingesting content
 
 **Queue file (manual paste):** append one URL per line to

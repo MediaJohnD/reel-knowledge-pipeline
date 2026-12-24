@@ -225,9 +225,9 @@ class QueueManager:
             # A paste can hold several links. Each gets registered; the caller hears
             # about the first.
             first, *extras = _embedded_urls(url)
-            record = self._register(first, source, state)
+            record = self._register_or_count(first, source, state)
             for extra in extras:
-                self._register(extra, source, state)
+                self._register_or_count(extra, source, state)
             return record
 
         return self._locked_mutate(mutate)
@@ -279,6 +279,18 @@ class QueueManager:
             return record
 
         return self._locked_mutate(mutate)
+
+    def _register_or_count(
+        self, url: str, source: QueueSource, state: dict[str, StateRecord]
+    ) -> StateRecord:
+        """Register a link. One the owner sent before is not captured again, only counted
+        (a link the comment queue finds in a DM is not something they sent)."""
+        before = len(state)
+        record = self._register(url, source, state)
+        if len(state) == before and record.content_id and source != QueueSource.COMMENT_GATE:
+            record.resent += 1
+            self._record_json.pop(record.content_id, None)
+        return record
 
     def _register(
         self, url: str, source: QueueSource, state: dict[str, StateRecord]
@@ -380,7 +392,7 @@ class QueueManager:
                     continue
                 for url in _embedded_urls(stripped):
                     before = set(state.keys())
-                    record = self._register(url, QueueSource.QUEUE_FILE, state)
+                    record = self._register_or_count(url, QueueSource.QUEUE_FILE, state)
                     if record.content_id not in before:
                         newly_registered.append(record)
                 # Line is consumed either way: state.json (or needs-attention.txt
