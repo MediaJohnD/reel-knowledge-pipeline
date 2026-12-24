@@ -766,18 +766,22 @@ def shareable(missed):
     return {u: h for u, h in missed.items() if QUEUEABLE.match(u) and is_public(u)}
 
 
-def topics_line(reels, since, store=None):
-    """How many saves each topic group got since a date (src/reel_pipeline/topics.py)."""
-    if store is None:
-        store = json.loads(read(DATA / "review" / "topics.json") or "{}")
+def topics_line(reels, since):
+    """How many saves each topic page in Hubs/ got since a date."""
+    home = {}
+    for hub in sorted((reels / "Hubs").glob("*.md")):
+        text = read(hub)
+        title = re.search(r"^# (.+)", text, re.M)
+        if title and re.search(r"^## ", text, re.M):
+            for slug in re.findall(r"^\s*- \[\[([^\]|#]+)", text, re.M):
+                home.setdefault(slug.lower(), title[1])
     count = {}
-    for p in reels.rglob("*.md") if store else ():
+    for p in reels.rglob("*.md") if home else ():
         head = read(p)[:1500]
-        cid = re.search(r"^content_id: *['\"]?(\w+)", head, re.M)
         made = re.search(r"^created_at: *['\"]?(\d{4}-\d\d-\d\d)", head, re.M)
-        if cid and made and made[1] >= since:
-            group = store.get(cid[1], {}).get("group", "not sorted yet")
-            count[group] = count.get(group, 0) + 1
+        if made and made[1] >= since and re.search(r"^content_id:", head, re.M):
+            page = home.get(p.stem.lower(), "not filed yet")
+            count[page] = count.get(page, 0) + 1
     ranked = sorted(count.items(), key=lambda x: (-x[1], x[0]))
     return "Saved this week: " + ", ".join(f"{n} {g}" for g, n in ranked) + "." if ranked else ""
 
@@ -963,9 +967,11 @@ def test():
         for i, made in (("a1", "2026-12-12"), ("b2", "2026-12-12"), ("c3", "2026-11-01")):
             text = f"---\ncontent_id: {i}\ncreated_at: '{made}T01:00:00+00:00'\n---\n"
             (Path(tmp) / f"{i}.md").write_text(text, encoding="utf-8")
-        line = topics_line(Path(tmp), "2026-12-06", {"a1": {"group": "Cooking"}})
-        assert line == "Saved this week: 1 Cooking, 1 not sorted yet.", line
-        assert topics_line(Path(tmp), "2026-12-06", {}) == ""
+        assert topics_line(Path(tmp), "2026-12-06") == ""
+        (Path(tmp) / "Hubs").mkdir()
+        (Path(tmp) / "Hubs" / "food.md").write_text("# Food\n\n## Soup\n- [[a1]]\n", "utf-8")
+        line = topics_line(Path(tmp), "2026-12-06")
+        assert line == "Saved this week: 1 Food, 1 not filed yet.", line
     two_judges = {"Codex": [{"id": "a"}, {"id": "b"}], "Opus": [{"id": "c"}, {"id": "b"}]}
     both = merge(two_judges)
     assert [p["id"] for p in both] == ["b", "a", "c"] and both[0]["judges"] == ["Codex", "Opus"]

@@ -187,13 +187,6 @@ def organize_vault_cmd() -> None:
     except Exception as exc:  # noqa: BLE001
         typer.echo(f"auto-hub skipped: {exc}")
 
-    try:  # best-effort for the same reason
-        from reel_pipeline.topics import sort_saves
-
-        typer.echo(sort_saves(settings))
-    except Exception as exc:  # noqa: BLE001
-        typer.echo(f"topic sorting skipped: {exc}")
-
     duplicates = find_duplicate_notes(settings)
     if duplicates:
         typer.echo(f"{len(duplicates)} duplicate note(s) found:")

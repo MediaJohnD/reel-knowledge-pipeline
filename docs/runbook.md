@@ -134,19 +134,16 @@ Run by hand: `uv run python scripts/weekly_report.py` (`--no-llm`, `--no-scan`).
 
 ## Saves by topic
 
-`organize-vault` (nightly, after the hubs) sorts every save into your topic groups and rebuilds
-one note, `Reels by Topic.md`, next to the reel notes. It changes no other note.
+`organize-vault` (nightly) files every new save onto a topic page in `Hubs/`. Your pages are the
+list of topics: each `## ` heading is one, so add, rename or split them there.
 
-- Turn it on: copy `config/topics.example.txt` to `config/topics.txt` and list your groups. The
-  file is gitignored. Without it nothing is sorted.
-- Every save is shown. Saves about the same thing share one line with a count, a link sent more
-  than once says how often, and an ad is marked "worth a look". Re-sends are counted from the
-  day this shipped; earlier ones left no trace.
-- A save that fits no group gets a new one, which appears once 3 saves share it. Until then it
-  is under "Not sorted yet". Links that never became a note are listed at the end with a reason.
-- One run sorts up to 300 saves, so a large vault takes a few nights. Progress is kept in
-  `data/review/topics.json`; to have a save sorted again, delete its entry there.
-- The weekly report adds a line with how many saves each group got.
+- Every save is listed. One that no page took is in `Hubs/not-filed-yet.md` and is tried again on
+  the next run.
+- Saves about the same thing share a line with a count. A link sent more than once says how often,
+  counted from the day this shipped.
+- A page without `## ` headings (an index, or an old page kept so its links work) gets no saves.
+- What each save is about is kept in `data/review/hub_subjects.json`.
+- The weekly report adds one line with how many saves each page got.
 
 ## Ingesting content
 

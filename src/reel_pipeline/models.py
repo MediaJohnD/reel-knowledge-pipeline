@@ -77,7 +77,7 @@ class StateRecord(BaseModel):
     # Set only by an optional-stage (skill generation) failure - never changes
     # `status` away from DONE, since the required stages already succeeded.
     skill_error: str | None = None
-    # Times the owner sent this link again after the first (topics.py shows the count).
+    # Times the owner sent this link again after the first (the topic pages show the count).
     resent: int = 0
 
 

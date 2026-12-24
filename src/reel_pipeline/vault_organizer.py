@@ -13,6 +13,7 @@ conflict - it's safe regardless of which folder a note lives in.
 
 from __future__ import annotations
 
+import re
 from collections import defaultdict
 from pathlib import Path
 
@@ -133,45 +134,99 @@ _HUB_PROMPT = """You file notes into an Obsidian vault's topic hubs.
 Hubs and their sections:
 {hubs}
 
-For each note below, pick the single best "hub/section" from the list above, exactly as written.
-Use null only if no hub fits. Every note was saved on purpose: an ad, a news item or a place
-still goes to the hub it fits best.
-Reply with JSON only: {{"<slug>": "<hub>/<section>" or null, ...}}
+For each note below give:
+- "section": the single best "hub/section" from the list above, exactly as written. Use null only
+  if no hub fits. Every note was saved on purpose: an ad, a news item or a place still goes to
+  the hub it fits best.
+- "also": a second "hub/section", only when the note clearly fits both. Otherwise null.
+- "subject": the one product, place or thing the note is about, by the name the note uses.
+  Null if it has none, or only a broad one such as "Claude" or "AI agents".
+  If it is one of these, copy that name exactly: {known}
+Reply with JSON only:
+{{"<slug>": {{"section": "<hub>/<section>", "also": null, "subject": "<name>"}}}}
 
 Notes (slug | title | tags | summary):
 {notes}"""
 
+# Notes no hub took yet. Rewritten on every run and asked about again, so nothing drops out.
+_NOT_FILED = "not-filed-yet.md"
+
+
+def _hub_files(hubs_dir: Path) -> list[Path]:
+    return [hub for hub in sorted(hubs_dir.glob("*.md")) if hub.name != _NOT_FILED]
+
 
 def _hub_sections(hubs_dir: Path) -> dict[str, list[str]]:
-    return {
+    """Sections a note can be filed under. A page with none (an index, or an old page kept so
+    its links work) is left out."""
+    found = {
         hub.stem: [
             line[3:].strip()
             for line in hub.read_text(encoding="utf-8").splitlines()
             if line.startswith("## ") and not line[3:].startswith(("See Also", "Related"))
         ]
-        for hub in sorted(hubs_dir.glob("*.md"))
+        for hub in _hub_files(hubs_dir)
     }
+    return {hub: sections for hub, sections in found.items() if sections}
 
 
-def _append_to_section(hub: Path, section: str, slug: str) -> None:
+def _key(text: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "", text.lower())
+
+
+def _is_about(subject: str, text: str) -> bool:
+    """Whether the note's own text has every word of the subject. Models borrow a near-miss
+    name, and that would count two different saves as repeats."""
+    words = re.findall(r"[a-z0-9]+", subject.lower())
+    return bool(words) and all(word.rstrip("s") in _key(text) for word in words)
+
+
+def _add_to_section(hub: Path, section: str, slug: str, subject: str, twins: set[str]) -> None:
+    """Adds one bullet. A save about the same thing as others there joins their line."""
     lines = hub.read_text(encoding="utf-8").split("\n")
     start = lines.index(f"## {section}")
     end = next((k for k in range(start + 1, len(lines)) if lines[k].startswith("## ")), len(lines))
-    while lines[end - 1].strip() == "":
-        end -= 1
-    lines.insert(end, f"- [[{slug}]]")
+    for k in range(start + 1, end) if subject else ():
+        stack = re.match(r"- \*\*(.+)\*\* \((\d+) saves\)$", lines[k])
+        if stack and _key(stack[1]) == _key(subject):
+            lines[k] = f"- **{stack[1]}** ({int(stack[2]) + 1} saves)"
+            lines.insert(k + 1, f"  - [[{slug}]]")
+            break
+        single = re.match(r"- \[\[([^\]|#]+)", lines[k])
+        if single and single[1] in twins:
+            lines[k : k + 1] = [f"- **{subject}** (2 saves)", f"  - [[{slug}]]", f"  {lines[k]}"]
+            break
+    else:
+        while lines[end - 1].strip() == "":
+            end -= 1
+        lines.insert(end, f"- [[{slug}]]")
     hub.write_text("\n".join(lines), encoding="utf-8")
+
+
+def _show_resends(hubs_dir: Path, state: dict[str, StateRecord]) -> None:
+    """Writes "(sent N times)" beside a save whose link the owner sent again."""
+    sent = {
+        Path(r.note_path).stem: r.resent + 1 for r in state.values() if r.note_path and r.resent
+    }
+    for hub in _hub_files(hubs_dir) if sent else ():
+        text = hub.read_text(encoding="utf-8")
+        new = re.sub(
+            r"(?m)^(\s*- \[\[([^\]|#]+)\]\])(?: \(sent \d+ times\))?",
+            lambda m: f"{m[1]} (sent {sent[m[2]]} times)" if m[2] in sent else m[0],
+            text,
+        )
+        if new != text:
+            hub.write_text(new, encoding="utf-8")
 
 
 def auto_hub(settings: Settings, *, batch: int = 40) -> list[str]:
     """Links every pipeline note no hub links to yet into the best-fitting
     `Hubs/<hub>.md` section, chosen by one free-waterfall LLM call per batch.
-    Only appends a wikilink bullet - never creates hubs/sections or moves notes.
-    Notes the model finds no hub for (null) or misfiles to an unknown section are
-    reported and left for manual review.
+    Only adds wikilink bullets - never creates sections or moves notes. Saves about the
+    same thing share a line with a count. Notes no hub took are listed in
+    `Hubs/not-filed-yet.md` and asked about again on the next run.
     """
     import json
-    import re
 
     from reel_pipeline.enricher import _extract_json
     from reel_pipeline.llm_client import call_llm
@@ -182,11 +237,11 @@ def auto_hub(settings: Settings, *, batch: int = 40) -> list[str]:
         return []
     linked = {
         Path(target).name.lower()
-        for hub in hubs_dir.glob("*.md")
+        for hub in _hub_files(hubs_dir)
         for target in re.findall(r"\[\[([^\]|#]+)", hub.read_text(encoding="utf-8"))
     }
-    pending = []
-    for path in vault.rglob("*.md"):
+    pending: dict[str, str] = {}
+    for path in sorted(vault.rglob("*.md")):
         if hubs_dir in path.parents or path.stem.lower() in linked:
             continue
         frontmatter = read_frontmatter(path)
@@ -194,30 +249,82 @@ def auto_hub(settings: Settings, *, batch: int = 40) -> list[str]:
             continue  # not a pipeline note (digests, reports, catalogs)
         summary = re.search(r"## Summary\n+(.+)", path.read_text(encoding="utf-8", errors="ignore"))
         tags = ",".join(map(str, frontmatter.get("tags") or []))
-        pending.append(
-            f"{path.stem} | {frontmatter.get('title', '')} | {tags} | "
-            f"{summary.group(1)[:200] if summary else ''}"
+        pending[path.stem] = (
+            f"{frontmatter.get('title', '')} | {tags} | {summary.group(1)[:200] if summary else ''}"
         )
 
     sections = _hub_sections(hubs_dir)
     menu = "\n".join(f"{hub}: {' / '.join(secs)}" for hub, secs in sections.items())
-    changes: list[str] = []
-    for i in range(0, len(pending), batch):
-        chunk = pending[i : i + batch]
-        raw = call_llm(
-            settings,
-            _HUB_PROMPT.format(hubs=menu, notes="\n".join(chunk)),
-            model=settings.enrichment.model,
-            max_tokens=4000,
-            json_mode=True,
+    # What each filed save is about, so a later one about the same thing can join it.
+    store = settings.resolve("data/review/hub_subjects.json")
+    subjects: dict[str, str] = (
+        json.loads(store.read_text(encoding="utf-8")) if store.is_file() else {}
+    )
+    stacks = {
+        name
+        for hub in _hub_files(hubs_dir)
+        for name in re.findall(
+            r"(?m)^- \*\*(.+)\*\* \(\d+ saves\)$", hub.read_text(encoding="utf-8")
         )
-        picks = _extract_json(raw)
-        for line in chunk:
-            slug = line.split(" | ", 1)[0]
-            hub, _, section = str(picks.get(slug) or "").partition("/")
-            if section not in sections.get(hub, []):
-                changes.append(f"unhubbed {slug}: model picked {json.dumps(picks.get(slug))}")
+    }
+    changes: list[str] = []
+    left = list(pending)
+    failed = 0
+    for i in range(0, len(pending), batch):
+        chunk = list(pending)[i : i + batch]
+        try:
+            picks = _extract_json(
+                call_llm(
+                    settings,
+                    _HUB_PROMPT.format(
+                        hubs=menu,
+                        known="; ".join(sorted(stacks | set(subjects.values()))) or "(none yet)",
+                        notes="\n".join(f"{slug} | {pending[slug]}" for slug in chunk),
+                    ),
+                    model=settings.enrichment.model,
+                    max_tokens=6000,
+                    json_mode=True,
+                )
+            )
+        except Exception as exc:  # noqa: BLE001 - what was not asked must still be listed
+            changes.append(f"a batch of {len(chunk)} failed: {exc}"[:200])
+            failed += 1
+            if failed == 2:
+                break
+            continue
+        for slug in chunk:
+            pick = picks.get(slug)
+            if not isinstance(pick, dict):
+                pick = {"section": pick}
+            subject = " ".join(str(pick.get("subject") or "").split())[:60]
+            if not _is_about(subject, pending[slug]):
+                subject = ""
+            twins = {s for s, known in subjects.items() if subject and _key(known) == _key(subject)}
+            homes = []
+            for name in (pick.get("section"), pick.get("also")):
+                hub, _, section = str(name or "").partition("/")
+                if section in sections.get(hub, []) and (hub, section) not in homes:
+                    homes.append((hub, section))
+            if not homes:
+                changes.append(f"unhubbed {slug}: model picked {json.dumps(pick.get('section'))}")
                 continue
-            _append_to_section(hubs_dir / f"{hub}.md", section, slug)
-            changes.append(f"hubbed {slug} -> {hub}/{section}")
+            for hub, section in homes:
+                _add_to_section(hubs_dir / f"{hub}.md", section, slug, subject, twins)
+                changes.append(f"hubbed {slug} -> {hub}/{section}")
+            if subject:
+                subjects[slug] = subject
+            left.remove(slug)
+    if changes:
+        store.parent.mkdir(parents=True, exist_ok=True)
+        store.write_text(json.dumps(subjects, ensure_ascii=False, indent=1), encoding="utf-8")
+    waiting = hubs_dir / _NOT_FILED
+    if left:
+        waiting.write_text(
+            "# Not filed yet\n\nSaves no topic page took. Each run tries them again.\n\n"
+            + "".join(f"- [[{slug}]]\n" for slug in left),
+            encoding="utf-8",
+        )
+    else:
+        waiting.unlink(missing_ok=True)
+    _show_resends(hubs_dir, QueueManager(settings).load_state())
     return changes
