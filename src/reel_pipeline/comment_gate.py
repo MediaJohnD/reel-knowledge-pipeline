@@ -148,9 +148,36 @@ def unwrap_link(url: str) -> str:
     return url
 
 
+_LIST_START = re.compile(r"(?<!\d)1\.\s+(?=\S)")
+_BARE_URL = re.compile(r"(?:[a-z0-9-]+\.)+[a-z]{2,}(?:/\S*)?", re.IGNORECASE)
+
+
+def _split_glued_list(text: str) -> str:
+    """Puts each item of a numbered list back on its own line.
+
+    Instagram can drop the line breaks, which leaves the next item's number on the end of
+    a link ("https://a.example/jobs/72. https://b.example"). Five December links were saved
+    with that extra digit and failed as "page not found". Numbers are followed in order
+    from 1, so a link's own last digits stay. An item that is only an address without
+    "https://" gets one.
+    """
+    start = _LIST_START.search(text)
+    if not start:
+        return text
+    items, pos, number = [text[: start.start()]], start.end(), 2
+    while glued := re.compile(rf"{number}\.\s+(?=\S)").search(text, pos):
+        items.append(text[pos : glued.start()])
+        pos, number = glued.end(), number + 1
+    items.append(text[pos:])
+    if number == 2:
+        return text  # one item: nothing to split
+    items = [item.strip() for item in items]
+    return "\n".join(f"https://{i}" if _BARE_URL.fullmatch(i) else i for i in items)
+
+
 def extract_links(texts: Iterable[str], hrefs: Iterable[str] = ()) -> list[str]:
     """URLs from message text and link buttons, unwrapped, in order, no duplicates."""
-    found = [u.rstrip(".,;:!?") for t in texts for u in _URL.findall(t)]
+    found = [u.rstrip(".,;:!?") for t in texts for u in _URL.findall(_split_glued_list(t))]
     found += [h for h in hrefs if h.startswith("http")]
     out: list[str] = []
     for u in (unwrap_link(u) for u in found):

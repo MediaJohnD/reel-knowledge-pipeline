@@ -66,6 +66,28 @@ def test_keyword_preferred_over_blank_gate() -> None:
     assert detect_comment_gate("comment below for the link. Comment 'AGENT' to get it") == "AGENT"
 
 
+def test_extract_links_from_a_numbered_list_without_line_breaks() -> None:
+    glued = (
+        "Here you go1. https://a.example/careers/ab12f52. https://b.example3. "
+        "c.example/apply/20274. https://d.example/track/speech5. https://e.example/jobs/8739"
+    )
+    assert cg.extract_links([glued]) == [
+        "https://a.example/careers/ab12f5",
+        "https://b.example",
+        "https://c.example/apply/2027",
+        "https://d.example/track/speech",
+        "https://e.example/jobs/8739",
+    ]
+    # Line breaks intact, and a link whose own last digit is the next number: unchanged.
+    assert cg.extract_links(["1. https://a.example/v1\n2. https://b.example/2027/"]) == [
+        "https://a.example/v1",
+        "https://b.example/2027/",
+    ]
+    assert cg.extract_links(["Get it: https://a.example/jobs/12. Enjoy"]) == [
+        "https://a.example/jobs/12"
+    ]
+
+
 def test_unwrap_and_extract_links() -> None:
     wrapped = "https://l.instagram.com/?u=https%3A%2F%2Fgithub.com%2Fa%2Fb&e=AT0"
     assert cg.unwrap_link(wrapped) == "https://github.com/a/b"
