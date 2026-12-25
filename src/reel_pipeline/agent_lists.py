@@ -75,6 +75,7 @@ class Answer(NamedTuple):
     who: str  # the brand it names, as written, or ""
     slug: str
     place: str  # "[[note]]", or "[[note]]: why"
+    path: str = ""  # of that note, in the vault
 
 
 def answers(root: Path, reels: Path) -> list[Answer]:
@@ -88,7 +89,10 @@ def answers(root: Path, reels: Path) -> list[Answer]:
             place = f"[[{path.stem}]]"
             if kind.lower() == "passed" and (why := _plain(why, 120)):
                 place += f": {why}"
-            found.append(Answer(kind.lower(), _plain(who, 60).strip("_ "), _slug(link), place))
+            where = path.relative_to(root).with_suffix("").as_posix()
+            found.append(
+                Answer(kind.lower(), _plain(who, 60).strip("_ "), _slug(link), place, where)
+            )
     return found
 
 
@@ -349,13 +353,23 @@ def _page(
     return "\n".join(page).rstrip() + "\n", (len(everything), fresh, len(done), len(seen))
 
 
+def _owner(answer: Answer, brands: dict[str, str]) -> str:
+    """The other brand whose note this answer is in, by the note's folders and name, or ""."""
+    words = _key(answer.path).split("-")
+    inside = {key for key in brands if key.split("-")[0] in words}
+    if _key(answer.who) not in brands or _key(answer.who) in inside:
+        return ""
+    return ", ".join(brands[key] for key in sorted(inside))
+
+
 def _loose_ends(
     lists: dict[str, _List],
     found: list[Answer],
+    misplaced: list[tuple[Answer, str]],
     unnamed: dict[str, list[str]],
     names: dict[str, str],
 ) -> list[str]:
-    """Uses that count on no list because the brand is missing or misspelled."""
+    """Uses that count on no list because the brand is missing, misspelled or likely wrong."""
     brands = {x.brand for x in lists.values() if x.brand}
     on: dict[str, set[str]] = {}  # {slug: the lists it is on, "" for a shared one}
     for x in lists.values():
@@ -374,6 +388,11 @@ def _loose_ends(
         f"- [[{names[a.slug]}]] in {a.place.split(':')[0]}: no list is called {a.who}"
         for a in found
         if a.who and _key(a.who) not in brands and a.slug in names
+    ]
+    lines += [
+        f"- [[{names[a.slug]}]] in {a.place.split(':')[0]}: says {a.who}, in a note of {owner}"
+        for a, owner in misplaced
+        if a.slug in names
     ]
     return ["", "## Used, but for which brand?", "", *lines] if lines else []
 
@@ -399,7 +418,14 @@ def write_agent_lists(
                 e.newest_first(dates)
             area.topics[topic] = [e for e in entries if e.slugs]
     lists = _split(areas)
-    found = answers(root, reels)
+    brands = {x.brand: x.reader for x in lists.values() if x.brand}
+    found, misplaced = [], []
+    for answer in answers(root, reels):
+        # a wrong name would take the save off that brand's list, so it waits for a look
+        if owner := _owner(answer, brands):
+            misplaced.append((answer, owner))
+        else:
+            found.append(answer)
     skills = Path.home() / ".claude" / "scheduled-tasks"
     unnamed = _add_links(_places(found, "used"), root, skills)
 
@@ -424,7 +450,7 @@ def write_agent_lists(
         "| List | For | Saves | New | Used | Looked at, not used |",
         "|---|---|---|---|---|---|",
         *table,
-        *_loose_ends(lists, found, unnamed, names),
+        *_loose_ends(lists, found, misplaced, unnamed, names),
     ]
     if _write(out / f"{OVERVIEW}.md", "\n".join(overview) + "\n"):
         changes.append(f"list overview: {len(lists)} lists")

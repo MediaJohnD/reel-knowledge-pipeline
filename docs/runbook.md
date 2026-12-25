@@ -219,7 +219,8 @@ A phone save reaches its list within minutes, because the webhook runs `organize
   in this repo, and are not sent to the model that files saves.
 - A brand's list counts only answers that name it: `Reel used by Corner Cafe: [[note]]` or
   `Reel passed by Corner Cafe: [[note]], why`. The save stays waiting for the other brands. A link or
-  answer with no brand, or a misspelled one, is shown at the end of the overview.
+  answer with no brand, or a misspelled one, is shown at the end of the overview. So is an answer
+  that names one brand in a note whose folder or file name carries another's; it isn't counted.
 - An agent answers in the note where it did the work, on a line of its own:
   `Reel used: [[note]]` or `Reel passed: [[note]], why`. Any vault note outside the reels folder
   counts, so cloud agents that may only write to an inbox can answer too.

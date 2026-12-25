@@ -265,6 +265,25 @@ def test_a_use_without_a_known_brand_is_shown_instead_of_lost(vault):
     assert "[[tofu]]" not in overview
 
 
+def test_another_brands_name_in_a_brands_own_note_is_flagged_and_not_counted(vault):
+    root, reels, settings = vault
+    for slug in ("rice", "miso"):
+        _save(reels, slug, "2026-12-20")
+    _hub(reels, f"{TWO_BRANDS}## Soup\n- [[rice]]\n- [[miso]]\n")
+    (root / "12-Areas" / "Corner").mkdir(parents=True)
+    (root / "12-Areas" / "Corner" / "Log.md").write_text(
+        "Reel used by Noodle Bar: [[rice]]\nReel used by Corner Cafe: [[miso]]\n", encoding="utf-8"
+    )
+
+    write_agent_lists(settings, now=NOW)
+
+    assert "[[rice]]" in _waiting(_read_list(reels, "noodle-bar-list"))
+    assert "- [[miso]] in [[Log]]" in _read_list(reels, "corner-cafe-list")
+    overview = _read_list(reels, OVERVIEW)
+    assert "- [[rice]] in [[Log]]: says Noodle Bar, in a note of Corner Cafe" in overview
+    assert "[[miso]]" not in overview
+
+
 def test_a_save_that_was_passed_in_a_working_note_is_not_used(vault):
     root, reels, settings = vault
     _save(reels, "rice", "2026-12-20")
