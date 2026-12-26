@@ -1879,3 +1879,23 @@ def test_threads_says_when_replies_were_not_looked_for_or_are_cut_short(tmp_path
 
     assert "[Replies were not looked for: rendering is off]" in read(False)
     assert f"[A reply's text may be cut short: {base}Reply1]" in read(True)
+
+
+@respx.mock
+@pytest.mark.parametrize("landing", ["signup/cold-join", "authwall", "uas/login", "login"])
+def test_linkedin_redirect_to_sign_in_page_is_refused(tmp_path, landing):
+    """2026-12-26: the join page's terms text was saved as if it were the post."""
+    post = "https://www.linkedin.com/feed/update/urn:li:activity:1"
+    target = f"https://www.linkedin.com/{landing}"
+    respx.get(post).mock(return_value=httpx.Response(307, headers={"Location": target}))
+    respx.get(target).mock(
+        return_value=httpx.Response(
+            200,
+            text="<html><body><main><h1>Agree &amp; Join LinkedIn</h1><p>"
+            + "By clicking Continue, you agree to the User Agreement. " * 10
+            + "</p></main></body></html>",
+        )
+    )
+
+    with pytest.raises(TextFetchError, match="requires login"):
+        GenericHtmlFetcher(Settings(project_root=tmp_path)).fetch(post, "cid-li-join")

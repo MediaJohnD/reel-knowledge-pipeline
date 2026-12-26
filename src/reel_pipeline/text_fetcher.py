@@ -1451,6 +1451,8 @@ class RenderedHtmlFetcher:
 # Below this much extracted text, a page may just be a frame around a video.
 _THIN_PAGE_CHARS = 400
 _LOGIN_PATH_SEGMENTS = ("login", "signin", "sign-in", "auth", "oauth", "sso")
+# Where LinkedIn sends a signed-out reader of a members-only post.
+_LINKEDIN_WALL_PATHS = ("/signup", "/login", "/authwall", "/uas/", "/checkpoint")
 _META_TAG_RE = re.compile(rf"<meta\b{_TAG_BODY}>", re.IGNORECASE)
 _MEDIA_TAG_RE = re.compile(rf"<(video|source|audio|iframe)\b{_TAG_BODY}>", re.IGNORECASE)
 _TITLE_RE = re.compile(r"<title\b[^>]*>(.*?)</title>", re.DOTALL | re.IGNORECASE)
@@ -1469,6 +1471,13 @@ _PRIVATE_PARAM_RE = re.compile(
 )
 _CAMEL_CASE_RE = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")
 _WAYBACK_LOOKUP = "https://archive.org/wayback/available"
+
+
+def _is_linkedin_wall(url: str) -> bool:
+    parts = urlparse(url)
+    host = (parts.hostname or "").lower()
+    on_linkedin = host == "linkedin.com" or host.endswith(".linkedin.com")
+    return on_linkedin and parts.path.lower().startswith(_LINKEDIN_WALL_PATHS)
 
 
 def _looks_private(url: str) -> bool:
@@ -2026,6 +2035,10 @@ class GenericHtmlFetcher:
         )
         head = next(chunks, b"")
         final_url = str(response.url)
+        if final_url != url and _is_linkedin_wall(final_url):
+            raise _PageRefused(
+                f"page {url!r} requires login - no credentials are used by this pipeline"
+            )
         content_type = response.headers.get("content-type", "")
         name = _disposition_name(response.headers)
         if not archived and self._redirected_to_media(url, final_url):
