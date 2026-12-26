@@ -45,6 +45,7 @@ identical regardless of which branch produced the text.
 | `document_text.py` | Binary and feed extraction with no network: PDF (`pypdf`), DOCX, PPTX, XLSX, EPUB, ODF, RSS and Atom, with a zip-bomb guard |
 | `enricher.py` | Calls an LLM (via `llm_client.py`) with `config/prompts/enrich_transcript.md`, parses `EnrichmentResult` |
 | `obsidian_writer.py` | Deterministic markdown note writer |
+| `agent_lists.py` | One short reading list per topic page for the agent it names, or per brand where the page says so, and what each one used. No LLM call. Off by default (`agent_lists.enabled`) |
 | `skill_writer.py` | Conditional `SKILL.md` generator for high-signal content |
 | `worker.py` | Orchestrates one pass end-to-end (`WorkerPipeline.run_once`) |
 | `webhook_server.py` | FastAPI app: shared-secret-authenticated `/webhook`, background processing |

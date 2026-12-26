@@ -319,6 +319,12 @@ class MaintenanceConfig(BaseModel):
     state_size_warning_threshold: int = 5000
 
 
+class AgentListsConfig(BaseModel):
+    """Reading lists for the agents that use the saves - see agent_lists.py."""
+
+    enabled: bool = False
+
+
 class RetryConfig(BaseModel):
     # Exponential backoff in minutes, indexed by (attempt_count - 1); clamped to
     # the last entry once attempt_count exceeds the schedule's length (only
@@ -356,6 +362,7 @@ class Settings(BaseModel):
     retry: RetryConfig = Field(default_factory=RetryConfig)
     comment_gate: CommentGateConfig = Field(default_factory=CommentGateConfig)
     visual: VisualConfig = Field(default_factory=VisualConfig)
+    agent_lists: AgentListsConfig = Field(default_factory=AgentListsConfig)
 
     # Secrets - never sourced from settings.yaml, only environment variables.
     webhook_secret: str | None = None

@@ -167,6 +167,7 @@ def organize_vault_cmd() -> None:
     not something this pipeline decides). Safe to run repeatedly - already-
     correct notes are skipped.
     """
+    from reel_pipeline.agent_lists import write_agent_lists
     from reel_pipeline.vault_organizer import auto_hub, find_duplicate_notes, organize_vault
 
     settings = get_settings()
@@ -187,6 +188,13 @@ def organize_vault_cmd() -> None:
     except Exception as exc:  # noqa: BLE001
         typer.echo(f"auto-hub skipped: {exc}")
 
+    if settings.agent_lists.enabled:
+        try:  # best-effort too
+            for change in write_agent_lists(settings):
+                typer.echo(f"  {change}")
+        except Exception as exc:  # noqa: BLE001
+            typer.echo(f"agent lists skipped: {exc}")
+
     duplicates = find_duplicate_notes(settings)
     if duplicates:
         typer.echo(f"{len(duplicates)} duplicate note(s) found:")
@@ -194,6 +202,19 @@ def organize_vault_cmd() -> None:
             typer.echo(f"  DUPLICATE: {finding}")
     else:
         typer.echo("no duplicate notes found")
+
+
+@app.command("agent-lists")
+def agent_lists_cmd(
+    out: str = typer.Option(..., help="Folder to write the lists to. The vault is only read."),
+) -> None:
+    """Preview the agents' reading lists in a folder of your choice, from the vault as it is."""
+    from pathlib import Path
+
+    from reel_pipeline.agent_lists import write_agent_lists
+
+    for change in write_agent_lists(get_settings(), out=Path(out)) or ["no change"]:
+        typer.echo(f"  {change}")
 
 
 @app.command("visual-preview")
