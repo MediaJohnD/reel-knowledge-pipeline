@@ -468,14 +468,53 @@ _URL_IN_TEXT = re.compile(
     r"|(?<![\w@./:-])(?:[a-z0-9-]+\.)+[a-z]{2,}/[^\s<>]*",
     re.IGNORECASE,
 )
-# Reads as a filename or language in a sentence far more often than as a site.
-_FILE_LIKE_ENDINGS = frozenset(
-    {"js", "jsx", "ts", "tsx", "py", "md", "txt", "json", "yaml", "yml", "html", "css", "sh", "exe"}
-)
 # [label](target), allowing one level of parentheses inside the target.
 _MARKDOWN_LINK = re.compile(r"\[[^\]]*\]\((https?://(?:[^\s()]|\([^\s()]*\))+)\)", re.IGNORECASE)
 _BARE_DOMAIN = re.compile(r"(?:[a-z0-9-]+\.)+[a-z]{2,}(?:[/?]\S*)?", re.IGNORECASE)
 _TRAILING_PUNCTUATION = ".,;:!?]}>\"'"
+
+
+# Reads as a filename or language in a sentence far more often than as a site.
+_FILE_LIKE_ENDINGS = frozenset(
+    {"js", "jsx", "ts", "tsx", "py", "md", "txt", "json", "yaml", "yml", "html", "css", "sh", "exe"}
+)
+# A web address, with or without https://, but not a file or tool name such as `Node.js`.
+_ADDRESS = (
+    r"https?://|(?:[a-zA-Z0-9-]+\.)+"
+    rf"(?!(?i:{'|'.join(sorted(_FILE_LIKE_ENDINGS))})(?:[/\s]|$))[a-zA-Z]{{2,}}(?:[/\s]|$)"
+)
+_BARE_URL = re.compile(r"(?:[a-z0-9-]+\.)+[a-z]{2,}(?:/\S*)?", re.IGNORECASE)
+
+
+def split_glued_list(text: str) -> str:
+    """Puts each item of a numbered list back on its own line.
+
+    Instagram can drop the line breaks, which leaves the next item's number on the end of a link
+    ("https://a.example/jobs/72. https://b.example"). Five December links were saved with that
+    extra digit and failed as "page not found". Numbers are followed in order from 1, so a
+    link's own last digits stay, and a number on the end of a link counts only before another
+    address, and only when that number stands nowhere on its own. An item that is only an
+    address without "https://" gets one.
+    """
+    items, pos, number, broken = [], 0, 1, False
+    while marker := (
+        re.compile(rf"(?<!\S){number}\.\s+(?=\S)").search(text, pos)
+        or re.compile(rf"{number}\.[^\S\n]+(?={_ADDRESS})").search(text, pos)
+    ):
+        items.append(text[pos : marker.start()])
+        line = text[: marker.start()].rpartition("\n")[2]
+        broken = broken or (number > 1 and bool(line.strip()))
+        pos, number = marker.end(), number + 1
+    items.append(text[pos:])
+    if number < 3 or not broken:
+        return text  # no list, one item, or a list with its line breaks intact
+    items = [item.strip() for item in items]
+    return "\n".join(f"https://{i}" if _is_bare_address(i) else i for i in items)
+
+
+def _is_bare_address(text: str) -> bool:
+    """`c.example/x`. Without a path it could be a file: `Node.js`, `budget.xlsx`."""
+    return "/" in text and bool(_BARE_URL.fullmatch(text))
 
 
 def _embedded_urls(text: str) -> list[str]:
@@ -483,7 +522,7 @@ def _embedded_urls(text: str) -> list[str]:
     `<https://...>` and markdown links. With no link at all, the text as-is, so it gets
     refused and recorded the way anything else invalid does.
     """
-    stripped = text.strip()
+    stripped = split_glued_list(text.strip())
     if not re.search(r"\s", stripped):
         if stripped.lower().startswith(("http://", "https://")):
             return [stripped]
