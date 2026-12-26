@@ -10,6 +10,7 @@ config/settings.yaml: transcription.backend ("local" | "openai").
 
 from __future__ import annotations
 
+import gc
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -46,6 +47,19 @@ def _get_whisper_model(model_size: str, device: str, compute_type: str) -> Any:
     if key not in _MODEL_CACHE:
         _MODEL_CACHE[key] = WhisperModel(model_size, device=device, compute_type=compute_type)
     return _MODEL_CACHE[key]
+
+
+def release_local_models() -> int:
+    """Drop cached Whisper models and return how many were held.
+
+    The webhook server is idle most of the day, but one local transcription left it
+    holding about 1.6 GB until the next restart (measured 2026-12-26). It calls this
+    once its queue is drained, so a batch still loads the model only once.
+    """
+    held = len(_MODEL_CACHE)
+    _MODEL_CACHE.clear()
+    gc.collect()
+    return held
 
 
 # Chunked fallback for audio too long to transcribe in one pass. 10 min of 16 kHz

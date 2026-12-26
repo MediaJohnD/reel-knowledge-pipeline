@@ -444,3 +444,29 @@ def test_webhook_link_sent_in_text_field_is_queued(tmp_path, monkeypatch):
     assert body["accepted"] is True
     record = QueueManager(make_settings(tmp_path)).load_state()[body["content_id"]]
     assert record.url == "https://www.youtube.com/watch?v=abc123"
+
+
+def test_local_model_is_kept_for_the_batch_then_released(tmp_path, monkeypatch):
+    """The Whisper model survives every pass of a drain, then its memory is given back."""
+    from reel_pipeline.transcriber import _MODEL_CACHE
+
+    settings = make_settings(tmp_path)
+    seen = []
+
+    class FakeSummary:
+        processed = done = failed = 0
+
+    class FakeWorker:
+        def run_once(self):
+            seen.append(len(_MODEL_CACHE))
+            _MODEL_CACHE[("small", "cpu", "int8")] = object()
+            if len(seen) == 1:
+                webhook_server._rerun_requested.set()
+            return FakeSummary()
+
+    monkeypatch.setattr(webhook_server, "build_worker", lambda settings: FakeWorker())
+    monkeypatch.setattr(webhook_server, "_run_post_ingest_in_background", lambda settings: None)
+    webhook_server._run_worker_in_background(settings)
+
+    assert seen == [0, 1]  # second pass reused the loaded model
+    assert _MODEL_CACHE == {}

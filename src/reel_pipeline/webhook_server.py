@@ -35,6 +35,7 @@ from reel_pipeline.logging_setup import (
 )
 from reel_pipeline.models import ItemStatus, QueueSource
 from reel_pipeline.queue_manager import QueueManager
+from reel_pipeline.transcriber import release_local_models
 from reel_pipeline.worker import build_worker
 
 logger = get_logger(__name__)
@@ -209,6 +210,7 @@ def _run_worker_in_background(settings: Settings) -> None:
             if not _rerun_requested.is_set():
                 break
     finally:
+        release_local_models()  # before the lock, so no new pass is using them
         _worker_lock.release()
     _run_post_ingest_in_background(settings)
 
