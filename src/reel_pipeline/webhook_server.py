@@ -207,10 +207,17 @@ def _run_worker_in_background(settings: Settings) -> None:
                 # No break: a link POSTed during the failed pass still gets its rerun,
                 # instead of waiting for the next webhook/nightly trigger.
                 log_context(logger, 40, "background run_once failed", error=str(exc))
+            if _rerun_requested.is_set():
+                continue
+            # Drained: free the model while the lock still keeps other passes out, then
+            # look again, since a link POSTed during the release only sets the flag.
+            try:
+                release_local_models()
+            except Exception as exc:  # noqa: BLE001 - freeing memory must never cost an ingest
+                log_context(logger, 40, "local model release failed", error=str(exc))
             if not _rerun_requested.is_set():
                 break
     finally:
-        release_local_models()  # before the lock, so no new pass is using them
         _worker_lock.release()
     _run_post_ingest_in_background(settings)
 

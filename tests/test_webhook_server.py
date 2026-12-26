@@ -470,3 +470,36 @@ def test_local_model_is_kept_for_the_batch_then_released(tmp_path, monkeypatch):
 
     assert seen == [0, 1]  # second pass reused the loaded model
     assert _MODEL_CACHE == {}
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_link_arriving_during_model_release_still_runs(tmp_path, monkeypatch, fails):
+    """A POST that lands mid-release gets its pass, even when the release itself fails."""
+    settings = make_settings(tmp_path)
+    passes, releases, post = [], [], []
+
+    class FakeSummary:
+        processed = done = failed = 0
+
+    class FakeWorker:
+        def run_once(self):
+            passes.append(1)
+            return FakeSummary()
+
+    def release():
+        releases.append(1)
+        if len(releases) == 1:
+            webhook_server._run_worker_in_background(settings)  # lock held: only sets the flag
+        if fails:
+            raise RuntimeError("boom")
+
+    monkeypatch.setattr(webhook_server, "build_worker", lambda settings: FakeWorker())
+    monkeypatch.setattr(webhook_server, "release_local_models", release)
+    monkeypatch.setattr(
+        webhook_server, "_run_post_ingest_in_background", lambda settings: post.append(1)
+    )
+    webhook_server._run_worker_in_background(settings)
+
+    assert len(passes) == 2
+    assert post == [1]
+    assert not webhook_server._worker_lock.locked()
