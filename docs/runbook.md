@@ -208,7 +208,7 @@ each save gets its turn. `Agent lists overview` counts them per agent.
 
 The short list is only a start. Behind each one is `<name>-index`, with every save by topic, its
 date and a line on what it says, used or not. `archived-saves-index` names the saves that sit in the
-archive. The overview has a table of every topic with its count and a link to its full index.
+archive, and `unfiled-saves-index` the ones no list reaches yet. A page nothing leads to is removed. The overview has a table of every topic with its count and a link to its full index.
 
 A topic can say what belongs in it, with a line under its heading: `**About:** <what it teaches>`.
 The filing step reads those lines, so use one wherever two topics are easy to mix up.

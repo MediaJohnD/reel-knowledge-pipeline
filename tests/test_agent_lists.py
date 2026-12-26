@@ -435,3 +435,38 @@ def test_archived_saves_are_listed_but_other_archived_notes_are_not(vault):
 
     assert "- 2026-08-01 [[gruel]]: One thing." in archived and "Log" not in archived
     assert "| Archived, may be outdated | 1 | [[archived-saves-index]] |" in overview
+
+
+def test_a_save_no_list_reaches_is_still_on_an_index(vault):
+    _, reels, settings = vault
+    for slug in ("rice", "miso", "tofu"):
+        _save(reels, slug, "2026-12-20")
+    _hub(reels, "## Soup\n- [[rice]]\n")
+    (reels / "Hubs" / "old-hub.md").write_text("# Old\n\n## A\n- [[tofu]]\n", encoding="utf-8")
+
+    _, overview = _lists(settings, reels)
+    waiting = _index_page(reels, "unfiled-saves")
+
+    assert "[[miso]]" in waiting and "[[tofu]]" in waiting and "[[rice]]" not in waiting
+    assert "| Not on a topic yet | 2 | [[unfiled-saves-index]] |" in overview
+
+    _hub(reels, "## Soup\n- [[rice]]\n- [[miso]]\n- [[tofu]]\n")
+    _, overview = _lists(settings, reels)
+    assert "Not on a topic yet" not in overview
+    assert not (reels / FOLDER / "unfiled-saves-index.md").exists()
+
+
+def test_a_brand_no_page_names_any_more_loses_its_pages(vault, tmp_path):
+    _, reels, settings = vault
+    _save(reels, "rice", "2026-12-20")
+    _hub(reels, "**Separate lists:** Noodle Bar\n\n## Soup\n- [[rice]]\n")
+    write_agent_lists(settings, now=NOW)
+    assert (reels / FOLDER / "noodle-bar-index.md").is_file()
+
+    _hub(reels, "## Soup\n- [[rice]]\n")
+    (tmp_path / "my-list.md").write_text("mine", encoding="utf-8")
+    write_agent_lists(settings, out=tmp_path, now=NOW)
+    _lists(settings, reels)
+
+    assert sorted(p.stem for p in (reels / FOLDER).glob("*-*.md")) == ["food-index", "food-list"]
+    assert (tmp_path / "my-list.md").is_file()  # a preview folder is never tidied

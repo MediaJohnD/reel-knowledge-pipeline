@@ -34,6 +34,7 @@ FOLDER = "Agent Lists"
 OVERVIEW = "Agent lists overview"
 ARCHIVE = "90-Archive"
 ARCHIVED = "archived-saves-index"
+UNFILED = "unfiled-saves-index"
 PER_TOPIC = 8  # what an agent can weigh before a job
 OLDER = 3  # and this many from further back, others each day, so every save gets its turn
 SHOWN_DONE = 20
@@ -380,6 +381,24 @@ def _index(
     return "\n".join(page).rstrip() + "\n"
 
 
+def _unfiled(reels: Path, filed: set[str]) -> tuple[str, int]:
+    """Live saves no list reaches: not sorted yet, or on a page that names no reader."""
+    dates, says, names = _saves(reels, captured=True)
+    rows = sorted(set(names) - filed, key=lambda s: (dates.get(s, ""), s), reverse=True)
+    page = [
+        "---",
+        f'summary: "{len(rows)} saves on no list yet."',
+        "---",
+        "# Saves not on a topic yet",
+        "",
+        f"{len(rows)} saves wait for a topic, or sit on a page that names no reader. This page is"
+        " rewritten.",
+        "",
+        *(_line(_Entry([s]), dates, says, names) for s in rows),
+    ]
+    return "\n".join(page) + "\n", len(rows)
+
+
 def _archived(root: Path, live: set[str]) -> tuple[str, int]:
     """The saves an earlier cleanup put in the archive, so a search for all of them ends here."""
     dates, says, names = _saves(root / ARCHIVE, captured=True)
@@ -558,10 +577,26 @@ def write_agent_lists(
         for topic, hub, entries in todo.topics:
             _, places = where.setdefault((hub, topic), (_unique(entries), []))
             places.append(f"[[{index}#{topic}]]")
-    archived, count = _archived(root, set(names))
-    if count and _write(out / f"{ARCHIVED}.md", archived):
-        changes.append(f"index {ARCHIVED}: {count} saves")
     filed = {s for a in areas for entries in a.topics.values() for e in entries for s in e.slugs}
+    unfiled, waiting = _unfiled(reels, filed)
+    archived, count = _archived(root, set(names))
+    extra = []
+    for label, name, text, n in (
+        ("Not on a topic yet", UNFILED, unfiled, waiting),
+        ("Archived, may be outdated", ARCHIVED, archived, count),
+    ):
+        if not n:
+            continue
+        extra.append(f"| {label} | {n} | [[{name}]] |")
+        if _write(out / f"{name}.md", text):
+            changes.append(f"index {name}: {n} saves")
+    if out == reels / FOLDER:  # a preview can go to any folder, so only the real one is tidied
+        kept = {*lists, *map(_index_name, lists)}
+        kept |= {n for n, total in ((UNFILED, waiting), (ARCHIVED, count)) if total}
+        for old in (*out.glob("*-list.md"), *out.glob("*-index.md")):
+            if old.stem not in kept:  # its brand or topic page is gone; the file is generated
+                old.unlink()
+                changes.append(f"removed {old.stem}: nothing leads to it now")
 
     overview = [
         "---",
@@ -578,7 +613,7 @@ def write_agent_lists(
         "| Topic | Saves | Full index (each one has all of them) |",
         "|---|---|---|",
         *(f"| {topic} | {n} | {', '.join(places)} |" for (_, topic), (n, places) in where.items()),
-        *([f"| Archived, may be outdated | {count} | [[{ARCHIVED}]] |"] if count else []),
+        *extra,
         "",
         "## Lists",
         "",
