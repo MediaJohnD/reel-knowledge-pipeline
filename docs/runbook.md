@@ -205,6 +205,14 @@ A topic page can say who uses it, with a line under its title: `**Used by:** <ag
 that does, `organize-vault` writes a short list to `Agent Lists/` in the reels folder: the 8 newest
 saves per topic that nobody has used, repeats first, and 3 older ones that change every day, so
 each save gets its turn. `Agent lists overview` counts them per agent.
+
+The short list is only a start. Behind each one is `<name>-index`, with every save by topic, its
+date and a line on what it says, used or not. `archived-saves-index` names the saves that sit in the
+archive, and `unfiled-saves-index` the ones no list reaches yet. A page nothing leads to is removed. The overview has a table of every topic with its count and a link to its full index.
+
+A topic can say what belongs in it, with a line under its heading: `**About:** <what it teaches>`.
+The filing step reads those lines, so use one wherever two topics are easy to mix up.
+
 A phone save reaches its list within minutes, because the webhook runs `organize-vault` after it.
 
 - Off by default. Look first, without touching the vault:

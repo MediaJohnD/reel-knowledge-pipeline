@@ -61,7 +61,7 @@ def test_a_new_save_reaches_the_list_of_the_agent_its_page_names(vault):
     assert [x.split("]]")[0] for x in lines] == ["- 2026-12-22 [[miso", "- 2026-12-20 [[rice"]
     assert lines[1].endswith("[[rice]]: One thing.")  # the first sentence only
     assert "e.vil" not in page and "other-hub" not in page
-    assert "| [[food-list]] | Your cook | 2 | 2 | 0 | 0 |" in overview
+    assert "| [[food-list]] | [[food-index]] | Your cook | 2 | 2 | 0 | 0 |" in overview
 
 
 def test_an_agents_answer_moves_a_save_off_the_waiting_part(vault):
@@ -136,7 +136,7 @@ def test_a_long_topic_says_how_many_more_there_are(vault):
 
     page, overview = _lists(settings, reels)
 
-    assert "- 3 more on [[food-hub#Soup]]" in page
+    assert "- 3 more waiting. All 14: [[food-index#Soup]]" in page
     assert "gone" not in page and "| 14 | 14 | 0 | 0 |" in overview
 
 
@@ -160,7 +160,9 @@ def test_older_saves_take_turns_while_new_ones_keep_coming(vault):
         text = _waiting(page.read_text(encoding="utf-8"))
         listed = text.count("\n- 2")
         assert 9 <= listed <= 11 and "back, others tomorrow:" in text  # the last turn can be short
-        assert f"- {len(slugs) - listed} more on [[food-hub#Soup]]" in text
+        assert (
+            f"- {len(slugs) - listed} more waiting. All {len(slugs)}: [[food-index#Soup]]" in text
+        )
         shown |= {s for s in first if f"- 2026-10-01 [[{s}]]" in text}
         assert write_agent_lists(settings, now=now) == []  # the same all day
     assert shown == first
@@ -187,7 +189,7 @@ def test_pages_without_a_user_get_no_list_and_reruns_write_nothing(vault):
 
     _save(reels, "rice", "2026-12-20")
     _hub(reels, "## Soup\n- [[rice]]\n")
-    assert len(write_agent_lists(settings, now=NOW)) == 2
+    assert len(write_agent_lists(settings, now=NOW)) == 3  # list, index, overview
     assert write_agent_lists(settings, now=NOW) == []
 
 
@@ -257,8 +259,10 @@ def test_brands_get_their_own_list_and_their_own_record(vault):
     assert "[[miso]]" in _waiting(cafe) and "[[miso]]" in _waiting(noodle)
     assert "`Reel used by Corner Cafe: [[" in cafe and "Noodle" not in cafe
     overview = _read_list(reels, OVERVIEW)
-    assert "| [[corner-cafe-list]] | Corner Cafe | 2 | 2 | 1 | 0 |" in overview
-    assert "| [[noodle-bar-list]] | Noodle Bar | 2 | 2 | 0 | 1 |" in overview
+    assert (
+        "| [[corner-cafe-list]] | [[corner-cafe-index]] | Corner Cafe | 2 | 2 | 1 | 0 |" in overview
+    )
+    assert "| [[noodle-bar-list]] | [[noodle-bar-index]] | Noodle Bar | 2 | 2 | 0 | 1 |" in overview
     assert "which brand" not in overview
     assert used_places(root, reels, root / "none") == {"rice": ["[[Menu]]"]}
 
@@ -354,3 +358,115 @@ def test_filing_a_new_save_leaves_the_separate_lists_line_alone(vault, monkeypat
     assert "[[rice]]" in _waiting(_read_list(reels, "noodle-bar-list"))
     assert "Noodle" not in asked[0]  # the model that files saves never sees who a list is for
     assert "rice" not in _read_list(reels, "corner-cafe-list")
+
+
+def _index_page(reels: Path, name: str) -> str:
+    return (reels / FOLDER / f"{name}-index.md").read_text(encoding="utf-8")
+
+
+def test_the_index_names_every_save_used_or_not(vault):
+    root, reels, settings = vault
+    slugs = [f"dish-{n:02}" for n in range(40)]
+    for n, slug in enumerate(slugs):
+        _save(reels, slug, f"2026-11-{n % 28 + 1:02}")
+    half = len(slugs) // 2
+    _hub(
+        reels,
+        "## Soup\n"
+        + "".join(f"- [[{s}]]\n" for s in slugs[:half])
+        + "\n## Pans\n"
+        # one save teaches both
+        + "".join(f"- [[{s}]]\n" for s in [slugs[0], *slugs[half:]]),
+    )
+    (root / "12-Areas").mkdir()
+    (root / "12-Areas" / "Kitchen.md").write_text("Reel used: [[dish-03]]", encoding="utf-8")
+
+    page, overview = _lists(settings, reels)
+    index = _index_page(reels, "food")
+
+    assert all(f"[[{s}]]: One thing." in index for s in slugs)
+    assert index.count("[[dish-00]]") == 2
+    assert "[[dish-03]]: One thing. Used in [[Kitchen]]." in index
+    assert "| [[#Soup]] | 20 | 20 |" in index and "| [[#Pans]] | 21 | 21 |" in index
+    assert "40 saves, none left out." in index and "[[food-index]]" in page
+    assert "| Soup | 20 | [[food-index#Soup]] |" in overview
+    assert "40 saves are filed on 2 topics." in overview
+
+
+def test_the_index_names_and_counts_every_repeat(vault):
+    _, reels, settings = vault
+    slugs = [f"pan-{n}" for n in range(7)]
+    for slug in slugs:
+        _save(reels, slug, "2026-12-01")
+    _hub(reels, "## Pans\n- **Zorb Pan** (7 saves)\n" + "".join(f"  - [[{s}]]\n" for s in slugs))
+
+    page, _ = _lists(settings, reels)
+    index = _index_page(reels, "food")
+
+    assert "**7 saves about this**" in index and "| [[#Pans]] | 7 | 1 |" in index
+    assert all(f"[[{s}]]" in index for s in slugs) and "more." not in index
+    assert "and 3 more." in page  # the short list stays short
+
+
+def test_each_brand_and_topic_leads_to_its_own_index(vault):
+    _, reels, settings = vault
+    _save(reels, "rice", "2026-12-20")
+    _hub(reels, f"{TWO_BRANDS}## Soup\n- [[rice]]\n")
+
+    write_agent_lists(settings, now=NOW)
+
+    assert "[[rice]]" in _index_page(reels, "corner-cafe")
+    assert "Noodle" not in _index_page(reels, "corner-cafe")
+    overview = _read_list(reels, OVERVIEW)
+    assert "[[corner-cafe-index#Soup]], [[noodle-bar-index#Soup]]" in overview
+
+
+def test_archived_saves_are_listed_but_other_archived_notes_are_not(vault):
+    root, reels, settings = vault
+    _save(reels, "rice", "2026-12-20")
+    _hub(reels, "## Soup\n- [[rice]]\n")
+    old = root / "90-Archive" / "Cleanup"
+    old.mkdir(parents=True)
+    _save(old, "gruel", "2026-08-01")
+    (old / "Log.md").write_text("# Log\n", encoding="utf-8")
+
+    _, overview = _lists(settings, reels)
+    archived = _index_page(reels, "archived-saves")
+
+    assert "- 2026-08-01 [[gruel]]: One thing." in archived and "Log" not in archived
+    assert "| Archived, may be outdated | 1 | [[archived-saves-index]] |" in overview
+
+
+def test_a_save_no_list_reaches_is_still_on_an_index(vault):
+    _, reels, settings = vault
+    for slug in ("rice", "miso", "tofu"):
+        _save(reels, slug, "2026-12-20")
+    _hub(reels, "## Soup\n- [[rice]]\n")
+    (reels / "Hubs" / "old-hub.md").write_text("# Old\n\n## A\n- [[tofu]]\n", encoding="utf-8")
+
+    _, overview = _lists(settings, reels)
+    waiting = _index_page(reels, "unfiled-saves")
+
+    assert "[[miso]]" in waiting and "[[tofu]]" in waiting and "[[rice]]" not in waiting
+    assert "| Not on a topic yet | 2 | [[unfiled-saves-index]] |" in overview
+
+    _hub(reels, "## Soup\n- [[rice]]\n- [[miso]]\n- [[tofu]]\n")
+    _, overview = _lists(settings, reels)
+    assert "Not on a topic yet" not in overview
+    assert not (reels / FOLDER / "unfiled-saves-index.md").exists()
+
+
+def test_a_brand_no_page_names_any_more_loses_its_pages(vault, tmp_path):
+    _, reels, settings = vault
+    _save(reels, "rice", "2026-12-20")
+    _hub(reels, "**Separate lists:** Noodle Bar\n\n## Soup\n- [[rice]]\n")
+    write_agent_lists(settings, now=NOW)
+    assert (reels / FOLDER / "noodle-bar-index.md").is_file()
+
+    _hub(reels, "## Soup\n- [[rice]]\n")
+    (tmp_path / "my-list.md").write_text("mine", encoding="utf-8")
+    write_agent_lists(settings, out=tmp_path, now=NOW)
+    _lists(settings, reels)
+
+    assert sorted(p.stem for p in (reels / FOLDER).glob("*-*.md")) == ["food-index", "food-list"]
+    assert (tmp_path / "my-list.md").is_file()  # a preview folder is never tidied

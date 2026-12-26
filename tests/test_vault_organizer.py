@@ -415,3 +415,28 @@ def test_a_short_name_inside_a_longer_word_is_not_the_subject():
     assert not _is_about("Go", "Google search tips")
     assert _is_about("Go", "Learn Go in a day")
     assert _is_about("Prompt Cowboys", "PromptCowboy writes prompts")
+
+
+def test_filing_reads_the_takeaways_and_what_each_topic_is_for(tmp_path, monkeypatch):
+    from reel_pipeline.vault_organizer import auto_hub
+
+    settings, slugs, hub, picks = _hub_vault(
+        tmp_path,
+        monkeypatch,
+        ["Coaching Ads"],
+        "# Food\n\n## Openers\n**About:** first lines\n\n## Ads\n",
+    )
+    note = next(settings.vault_dir.glob("*.md"))
+    text = note.read_text(encoding="utf-8")
+    assert "(none extracted)" in text
+    note.write_text(
+        text.replace("(none extracted)", "- Open with your own story", 1), encoding="utf-8"
+    )
+    picks["Coaching Ads"] = {"section": "food/Openers", "also": "food/Ads", "subject": None}
+
+    auto_hub(settings)
+
+    prompt = (tmp_path / "prompt.txt").read_text(encoding="utf-8")
+    assert "food/Openers: first lines" in prompt and "Open with your own story" in prompt
+    text = hub.read_text(encoding="utf-8")
+    assert text.count(f"[[{slugs['Coaching Ads']}]]") == 2 and "**About:** first lines" in text

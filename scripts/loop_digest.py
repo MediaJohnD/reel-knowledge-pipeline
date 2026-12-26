@@ -240,8 +240,9 @@ def lists_line(folder):
         return ""
     return (
         "[Before a job on one of these, open `20-Resources/Reels/Agent Lists/<name>-list.md`, use"
-        " a save that fits, and add the `Reel used` or `Reel passed` line that page shows to the"
-        " note where you did the work. For a brand's content, only that brand's own list:"
+        " a save that fits (`<name>-index.md` has every save by topic), and add the `Reel used` or"
+        " `Reel passed` line that page shows to the note where you did the work. For a brand's"
+        " content, only that brand's own list:"
         f" {', '.join(names)}.]"
     )
 
