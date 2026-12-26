@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -129,15 +129,54 @@ def test_repeats_come_first_and_come_back_when_saved_again(vault):
 
 def test_a_long_topic_says_how_many_more_there_are(vault):
     _, reels, settings = vault
-    for n in range(11):
+    for n in range(14):
         _save(reels, f"dish-{n}", "2026-12-01")
     # a page can still name a note that was deleted
-    _hub(reels, "## Soup\n- [[gone]]\n" + "".join(f"- [[dish-{n}]]\n" for n in range(11)))
+    _hub(reels, "## Soup\n- [[gone]]\n" + "".join(f"- [[dish-{n}]]\n" for n in range(14)))
 
     page, overview = _lists(settings, reels)
 
     assert "- 3 more on [[food-hub#Soup]]" in page
-    assert "gone" not in page and "| 11 | 11 | 0 | 0 |" in overview
+    assert "gone" not in page and "| 14 | 14 | 0 | 0 |" in overview
+
+
+def test_older_saves_take_turns_while_new_ones_keep_coming(vault):
+    _, reels, settings = vault
+    slugs = []
+
+    def add(count: int, day: str) -> None:
+        for _ in range(count):
+            slugs.append(f"dish-{len(slugs):03}")
+            _save(reels, slugs[-1], day)
+        _hub(reels, "## Soup\n" + "".join(f"- [[{s}]]\n" for s in slugs))
+
+    add(40, "2026-10-01")
+    first, shown = set(slugs), set()
+    page = reels / FOLDER / "food-list.md"
+    for n in range(32):  # over New Year; 32 older saves are 11 turns, in a round of 16
+        now = NOW + timedelta(days=n)
+        add(1, now.date().isoformat())
+        write_agent_lists(settings, now=now)
+        text = _waiting(page.read_text(encoding="utf-8"))
+        listed = text.count("\n- 2")
+        assert 9 <= listed <= 11 and "back, others tomorrow:" in text  # the last turn can be short
+        assert f"- {len(slugs) - listed} more on [[food-hub#Soup]]" in text
+        shown |= {s for s in first if f"- 2026-10-01 [[{s}]]" in text}
+        assert write_agent_lists(settings, now=now) == []  # the same all day
+    assert shown == first
+
+
+@pytest.mark.parametrize(
+    ("count", "heading"),
+    [(8, None), (9, "back:"), (11, "back:"), (12, "back, others tomorrow:")],
+)
+def test_a_few_older_saves_dont_promise_others(vault, count, heading):
+    _, reels, settings = vault
+    for n in range(count):
+        _save(reels, f"dish-{n}", "2026-12-01")
+    _hub(reels, "## Soup\n" + "".join(f"- [[dish-{n}]]\n" for n in range(count)))
+    page, _ = _lists(settings, reels)
+    assert (f"From further {heading}" in page) if heading else ("From further" not in page)
 
 
 def test_pages_without_a_user_get_no_list_and_reruns_write_nothing(vault):

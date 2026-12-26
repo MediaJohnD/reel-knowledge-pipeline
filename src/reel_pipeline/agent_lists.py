@@ -29,6 +29,7 @@ from reel_pipeline.obsidian_writer import read_frontmatter
 FOLDER = "Agent Lists"
 OVERVIEW = "Agent lists overview"
 PER_TOPIC = 8  # what an agent can weigh before a job
+OLDER = 3  # and this many from further back, others each day, so every save gets its turn
 SHOWN_DONE = 20
 RECENT_DAYS = 30
 
@@ -294,11 +295,27 @@ def _vault_root(reels: Path) -> Path:
     return next((p for p in (reels, *reels.parents) if (p / ".obsidian").is_dir()), reels)
 
 
+def _older(waiting: list[_Entry], dates: dict[str, str], day: int) -> list[_Entry]:
+    """Today's turn of the saves the newest ones keep off the list. Counted from the oldest, so a
+    new save joins at the end and moves nobody's turn. The round is a power of two, so it rarely
+    changes length; a turn nobody has yet goes to the one half a round earlier."""
+    rest = sorted(waiting[PER_TOPIC:], key=lambda e: (dates.get(e.lead, ""), e.lead))
+    turns = -(-len(rest) // OLDER)
+    if not turns:
+        return []
+    length = 1 << (turns - 1).bit_length()
+    turn = day % length
+    if turn >= turns:
+        turn -= length // 2
+    return rest[turn * OLDER : (turn + 1) * OLDER]
+
+
 def _page(
     todo: _List,
     used: dict[str, list[str]],
     passed: dict[str, list[str]],
     recent: str,
+    day: int,
     saves: tuple[dict[str, str], dict[str, str], dict[str, str]],
 ) -> tuple[str, tuple[int, int, int, int]]:
     """The list as text, and its counts: saves, new, used, looked at."""
@@ -339,8 +356,12 @@ def _page(
         )
         page += [f"## {topic}", ""]
         page += [_line(e, dates, says, names) for e in waiting[:PER_TOPIC]] or ["(none waiting)"]
-        if len(waiting) > PER_TOPIC:
-            page.append(f"- {len(waiting) - PER_TOPIC} more on [[{hub}#{topic}]]")
+        if older := _older(waiting, dates, day):
+            others = ", others tomorrow" if len(waiting) - PER_TOPIC > OLDER else ""
+            page += ["", f"From further back{others}:", ""]
+            page += [_line(e, dates, says, names) for e in older]
+        if (left := len(waiting) - PER_TOPIC - len(older)) > 0:
+            page.append(f"- {left} more on [[{hub}#{topic}]]")
         page.append("")
     for title, rows in (("Used", done), ("Looked at, not used yet", seen)):
         page += [f"## {title}", ""]
@@ -405,8 +426,8 @@ def write_agent_lists(
     reels = Path(settings.vault_dir)
     root = _vault_root(reels)
     out = out or reels / FOLDER
-    since = ((now or datetime.now(UTC)).astimezone() - timedelta(days=RECENT_DAYS)).date()
-    recent = since.isoformat()
+    today = (now or datetime.now(UTC)).astimezone().date()
+    recent = (today - timedelta(days=RECENT_DAYS)).isoformat()
     areas = [a for hub in sorted((reels / "Hubs").glob("*.md")) if (a := _area(hub))]
     if not areas:
         return []
@@ -433,7 +454,9 @@ def write_agent_lists(
     table = []
     for name, todo in lists.items():
         used = _places(found, "used", todo.brand) if todo.brand else unnamed
-        text, counts = _page(todo, used, _places(found, "passed", todo.brand), recent, saves)
+        text, counts = _page(
+            todo, used, _places(found, "passed", todo.brand), recent, today.toordinal(), saves
+        )
         if _write(out / f"{name}.md", text):
             changes.append(f"list {name}: {counts[0]} saves, {counts[2]} used")
         table.append(f"| [[{name}]] | {todo.reader} | " + " | ".join(map(str, counts)) + " |")
