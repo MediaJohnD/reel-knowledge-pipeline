@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -129,15 +129,36 @@ def test_repeats_come_first_and_come_back_when_saved_again(vault):
 
 def test_a_long_topic_says_how_many_more_there_are(vault):
     _, reels, settings = vault
-    for n in range(11):
+    for n in range(14):
         _save(reels, f"dish-{n}", "2026-12-01")
     # a page can still name a note that was deleted
-    _hub(reels, "## Soup\n- [[gone]]\n" + "".join(f"- [[dish-{n}]]\n" for n in range(11)))
+    _hub(reels, "## Soup\n- [[gone]]\n" + "".join(f"- [[dish-{n}]]\n" for n in range(14)))
 
     page, overview = _lists(settings, reels)
 
     assert "- 3 more on [[food-hub#Soup]]" in page
-    assert "gone" not in page and "| 11 | 11 | 0 | 0 |" in overview
+    assert "gone" not in page and "| 14 | 14 | 0 | 0 |" in overview
+
+
+def test_older_saves_take_turns_until_each_was_on_the_list(vault):
+    _, reels, settings = vault
+    for n in range(8):
+        _save(reels, f"new-{n}", "2026-12-20")
+    for n in range(7):
+        _save(reels, f"old-{n}", f"2026-10-0{n + 1}")
+    slugs = [f"new-{n}" for n in range(8)] + [f"old-{n}" for n in range(7)]
+    _hub(reels, "## Soup\n" + "".join(f"- [[{s}]]\n" for s in slugs))
+    page = reels / FOLDER / "food-list.md"
+
+    monday, seen = datetime(2026, 12, 21, 17, tzinfo=UTC), []
+    for week in range(3):  # over New Year
+        write_agent_lists(settings, now=monday + timedelta(weeks=week))
+        text = _waiting(page.read_text(encoding="utf-8"))
+        assert all(f"[[new-{n}]]" in text for n in range(8))
+        seen += [n for n in range(7) if f"[[old-{n}]]" in text]
+        # the same all week, so the vault gets no new version every day
+        assert write_agent_lists(settings, now=monday + timedelta(weeks=week, days=6)) == []
+    assert sorted(seen) == list(range(7))
 
 
 def test_pages_without_a_user_get_no_list_and_reruns_write_nothing(vault):
