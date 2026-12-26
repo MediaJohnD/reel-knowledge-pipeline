@@ -98,9 +98,9 @@ def find_duplicate_notes(settings: Settings) -> list[str]:
     """Scans every note under vault_dir for two files sharing a content_id or
     source_url - the pipeline dedups on ingestion (see validators.normalize_url),
     so any pair found here means a note was created, edited, or moved outside
-    that path. Read-only: reports for manual review rather than deleting
-    anything, since picking which duplicate is "the real one" isn't safe to
-    automate.
+    that path. Read-only: a repeat is never archived or merged away, because how
+    often something was saved is worth knowing. Both notes stay and share one
+    counted line on their topic page.
     """
     by_content_id: dict[str, list[Path]] = defaultdict(list)
     by_source_url: dict[str, list[Path]] = defaultdict(list)
@@ -134,11 +134,15 @@ _HUB_PROMPT = """You file notes into an Obsidian vault's topic hubs.
 Hubs and their sections:
 {hubs}
 
+File a note by what it teaches the reader to do, read from its summary and takeaways, not by the
+tool, brand or industry in its title: how to write an opening line for an ad goes under hooks, not
+under ads. The closing request of a post ("comment X", "follow me") is not what it teaches.
+
 For each note below give:
 - "section": the single best "hub/section" from the list above, exactly as written. Use null only
   if no hub fits. Every note was saved on purpose: an ad, a news item or a place still goes to
   the hub it fits best.
-- "also": a second "hub/section", only when the note clearly fits both. Otherwise null.
+- "also": a second "hub/section", only when the note clearly teaches both. Otherwise null.
 - "subject": the one product, place or thing the note is about, by the name the note uses.
   Null if it has none, or only a broad one such as "Claude" or "AI agents".
   If it is one of these, copy that name exactly: {known}
@@ -154,6 +158,19 @@ _NOT_FILED = "not-filed-yet.md"
 
 def _hub_files(hubs_dir: Path) -> list[Path]:
     return [hub for hub in sorted(hubs_dir.glob("*.md")) if hub.name != _NOT_FILED]
+
+
+def _section_help(hubs_dir: Path) -> dict[tuple[str, str], str]:
+    """{(hub, section): what belongs there}, from an "**About:** ..." line under a heading."""
+    found = {}
+    for hub in _hub_files(hubs_dir):
+        section = ""
+        for line in hub.read_text(encoding="utf-8").splitlines():
+            if line.startswith("## "):
+                section = line[3:].strip()
+            elif section and line.startswith("**About:** "):
+                found[hub.stem, section] = line.removeprefix("**About:** ").strip()
+    return found
 
 
 def _hub_sections(hubs_dir: Path) -> dict[str, list[str]]:
@@ -264,14 +281,22 @@ def auto_hub(settings: Settings, *, batch: int = 40) -> list[str]:
         frontmatter = read_frontmatter(path)
         if not frontmatter or not frontmatter.get("content_id"):
             continue  # not a pipeline note (digests, reports, catalogs)
-        summary = re.search(r"## Summary\n+(.+)", path.read_text(encoding="utf-8", errors="ignore"))
+        text = path.read_text(encoding="utf-8", errors="ignore")
+        summary = re.search(r"## Summary\n+(.+)", text)
+        teaches = re.search(r"## Key Takeaways\n+((?:- .+\n?)+)", text)
+        told = f"{summary[1] if summary else ''} {teaches[1] if teaches else ''}"
         tags = ",".join(map(str, frontmatter.get("tags") or []))
         pending[path.stem] = (
-            f"{frontmatter.get('title', '')} | {tags} | {summary.group(1)[:200] if summary else ''}"
+            f"{frontmatter.get('title', '')} | {tags} | {' '.join(told.split())[:900]}"
         )
 
     sections = _hub_sections(hubs_dir)
+    about = _section_help(hubs_dir)
     menu = "\n".join(f"{hub}: {' / '.join(secs)}" for hub, secs in sections.items())
+    if about:
+        menu += "\nWhat belongs in a section:\n" + "\n".join(
+            f"- {hub}/{section}: {text}" for (hub, section), text in about.items()
+        )
     # What each filed save is about, so a later one about the same thing can join it.
     store = settings.resolve("data/review/hub_subjects.json")
     subjects: dict[str, str] = (
