@@ -613,6 +613,8 @@ def load_settings(
         maintenance=MaintenanceConfig(**raw.get("maintenance", {})),
         retry=RetryConfig(**raw.get("retry", {})),
         comment_gate=CommentGateConfig(**raw.get("comment_gate", {})),
+        visual=VisualConfig(**raw.get("visual", {})),
+        agent_lists=AgentListsConfig(**raw.get("agent_lists", {})),
         webhook_secret=env.get("REEL_WEBHOOK_SECRET") or None,
         anthropic_api_key=env.get("ANTHROPIC_API_KEY") or None,
         openai_api_key=env.get("OPENAI_API_KEY") or None,

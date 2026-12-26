@@ -209,3 +209,17 @@ def test_more_formats_config_defaults_and_allow_list():
         "linkedin.com",
         "reddit.com",
     }
+
+
+def test_list_and_visual_settings_are_read_from_the_file(tmp_path):
+    path = tmp_path / "settings.yaml"
+    path.write_text(
+        "agent_lists:\n  enabled: true\nvisual:\n  enabled: false\n  sheet_frames: 7\n",
+        encoding="utf-8",
+    )
+
+    settings = load_settings(config_path=path, env={})
+
+    assert settings.agent_lists.enabled is True
+    assert settings.visual.enabled is False
+    assert settings.visual.sheet_frames == 7
