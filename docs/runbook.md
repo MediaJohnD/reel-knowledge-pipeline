@@ -203,7 +203,7 @@ list of topics: each `## ` heading is one, so add, rename or split them there.
 
 A topic page can say who uses it, with a line under its title: `**Used by:** <agent>.` For each page
 that does, `organize-vault` writes a short list to `Agent Lists/` in the reels folder: the 8 newest
-saves per topic that nobody has used, repeats first, and 3 older ones that change every week, so
+saves per topic that nobody has used, repeats first, and 3 older ones that change every day, so
 each save gets its turn. `Agent lists overview` counts them per agent.
 A phone save reaches its list within minutes, because the webhook runs `organize-vault` after it.
 
