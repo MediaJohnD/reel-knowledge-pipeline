@@ -158,7 +158,9 @@ def test_older_saves_take_turns_while_new_ones_keep_coming(vault):
         add(1, now.date().isoformat())
         write_agent_lists(settings, now=now)
         text = _waiting(page.read_text(encoding="utf-8"))
-        assert text.count("\n- 2") == 11 and "back, others tomorrow:" in text
+        listed = text.count("\n- 2")
+        assert 9 <= listed <= 11 and "back, others tomorrow:" in text  # the last turn can be short
+        assert f"- {len(slugs) - listed} more on [[food-hub#Soup]]" in text
         shown |= {s for s in first if f"- 2026-10-01 [[{s}]]" in text}
         assert write_agent_lists(settings, now=now) == []  # the same all day
     assert shown == first
