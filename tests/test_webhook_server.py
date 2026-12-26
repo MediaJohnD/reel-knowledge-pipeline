@@ -4,6 +4,7 @@ import threading
 import time
 from datetime import UTC, datetime
 
+import pytest
 from fastapi.testclient import TestClient
 
 from reel_pipeline import webhook_server
