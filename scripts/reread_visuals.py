@@ -51,19 +51,20 @@ PACE = {
     "linkedin": (5, 45, 120),
 }
 OTHER = (20, 15, 40)
-RUN_SECONDS = 90 * 60
+RUN_SECONDS = 75 * 60  # the nightly review job it runs in is stopped after 2 hours
 MAX_TRIES = 3
 HALT = timedelta(hours=24)
 GONE = "Video no longer available, on-screen text not read."
-FINISHED = {"reread", "gone", "too long", "no video", "failed"}
+FINISHED = {"reread", "gone", "no video", "failed"}
 # a "/p/" link is a photo post unless its transcript is speech
 _PICTURES = re.compile(
     r"\b(?:images?|photos?|slides?|carousel|screenshots?|graphic|infographic)\b", re.I
 )
 _PROMPT = """Below are a saved video's note and the text that was on screen in the video.
 List what the screen shows that the note does not have: names of tools, sites, books, places or
-people, items of a list, steps, prices, commands. Use only the on-screen text and never guess at a
-garbled word. Respond with only JSON: {{"names": ["..."], "points": ["one short sentence", ...]}},
+people, items of a list, steps, prices, dates, commands. Use only the on-screen text and skip a
+garbled line. Write each point as the fact itself ("Taxes and fees are around $70"), never about
+the screen, the text or the note, and never say what is missing. Respond with only JSON: {{"names": ["..."], "points": ["one short sentence", ...]}},
 at most 12 of each, both empty when the note already has everything.
 
 NOTE:
@@ -119,6 +120,9 @@ def add_section(path: Path, section: str) -> None:
     temp.replace(path)
 
 
+_ABOUT = re.compile(r"\b(?:on-?screen|the screen|the note|garbled|is shown|not mentioned)\b", re.I)
+
+
 def _squash(text: str) -> str:
     return re.sub(r"[^a-z0-9]+", "", text.lower())
 
@@ -131,7 +135,7 @@ def news(settings, note: str, visual: VisualAnalysis) -> list[str]:
         return []
     raw = llm_client.call_llm(
         settings,
-        _PROMPT.format(note=note[:6000], screen=screen[:5000]),
+        _PROMPT.format(note=note[:6000], screen=screen[:9000]),
         model=settings.enrichment.model,
         max_tokens=1200,
         json_mode=True,
@@ -142,10 +146,20 @@ def news(settings, note: str, visual: VisualAnalysis) -> list[str]:
     shown, known = _squash(screen), _squash(note)
     names = [
         n for n in got.get("names") or []
-        if isinstance(n, str) and len(_squash(n)) > 2 and _squash(n) in shown
+        if isinstance(n, str) and "@" not in n and len(_squash(n)) > 2 and _squash(n) in shown
         and _squash(n) not in known
     ]  # fmt: skip
-    points = [" ".join(p.split()) for p in got.get("points") or [] if isinstance(p, str)]
+    points = []
+    for p in got.get("points") or []:
+        words = re.findall(r"[a-z0-9$]{3,}", p.lower()) if isinstance(p, str) else []
+        on_screen = [w for w in words if _squash(w) in shown]
+        if (
+            words
+            and not _ABOUT.search(p)
+            and len(on_screen) * 2 >= len(words)
+            and any(_squash(w) not in known for w in on_screen)
+        ):
+            points.append(" ".join(p.split()))
     lines = [f"- Named on screen: {', '.join(dict.fromkeys(names))}"] if names else []
     return lines + [f"- {p[:240]}" for p in points[:12] if p]
 
@@ -157,11 +171,16 @@ def reread(settings, downloader, record) -> tuple[str, str]:
     ours = not work.exists()
     try:
         video = downloader.download_video(record.url, cid)
-        if probe_duration(video) > settings.visual.max_duration_seconds:
-            return "too long", f"over {settings.visual.max_duration_seconds}s"
+        # The nightly job skips videos over 10 minutes; here every one is read, with more frames.
+        length = probe_duration(video)
+        cfg = settings.visual.model_copy(
+            update={
+                "ocr_max_frames": max(settings.visual.ocr_max_frames, min(360, int(length / 5)))
+            }
+        )
         note = path.read_text(encoding="utf-8", errors="ignore")
         said = note.split("## Transcript")[-1]
-        visual = analyze_video(video, work / "visual", settings.visual, None, known_text=said)
+        visual = analyze_video(video, work / "visual", cfg, None, known_text=said)
         if visual.ocr_backend is None:
             raise RuntimeError("; ".join(visual.notes) or "on-screen text was not read")
         front = read_frontmatter(path) or {}

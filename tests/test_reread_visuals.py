@@ -22,6 +22,14 @@ _spec.loader.exec_module(rv)
 NOTE = "---\r\ntitle: T\r\ncontent_id: {cid}\r\n---\r\n# T\r\n\r\n## Summary\r\nold words\r\n\r\n## Transcript\r\n\r\n{said}\r\n\r\n## Review (auto, 2026-01-01)\r\nkept\r\n"  # noqa: E501
 
 
+GOOD = ["Plan your week in Foobar.io"]
+JUNK = [
+    "The screen does not show Foobar.io prices",
+    "Subscribe to our wonderful newsletter with Foobar.io today",
+    "hello there",
+]
+
+
 class Fetcher:
     def __init__(self, error=None):
         self.error, self.asked = error, []
@@ -45,7 +53,7 @@ def settings(tmp_path, monkeypatch):
         ocr_backend="windows",
     )
     monkeypatch.setattr(rv, "analyze_video", lambda *a, **k: visual)
-    answer = json.dumps({"names": ["Foobar.io", "MadeUp"], "points": ["Plan the week in Foobar."]})
+    answer = json.dumps({"names": ["Foobar.io", "MadeUp"], "points": GOOD + JUNK})
     monkeypatch.setattr(rv.llm_client, "call_llm", lambda *a, **k: answer)
     return s
 
@@ -76,6 +84,7 @@ def test_adds_screen_text_and_keeps_the_rest(settings):
     start, end = before.split("## Transcript")
     assert after.startswith(start) and after.endswith("## Transcript" + end)
     assert "Named on screen: Foobar.io" in after and "MadeUp" not in after
+    assert GOOD[0] in after and not any(f"- {j}" in after for j in JUNK)
     assert "\n" not in after.replace("\r\n", "")
     again = Fetcher()
     go(settings, again)

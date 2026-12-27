@@ -116,6 +116,16 @@ The system supports:
 - `scripts/recapture_carousels.py` (2026-11-01) re-captures carousel posts saved before the
   `img_index` fix. Owner-run only, never scheduled: at most 2 posts per day, halts 24 h on a
   failure, dry-run unless `--apply`. See `docs/runbook.md`.
+- `scripts/reread_visuals.py` (2026-12-27) rereads videos saved before on-screen text was read.
+  Owner sign-off given explicitly ("reread them all"), and the one exception to "no scheduled
+  scraping": `run-review.bat` runs it nightly until none are left. It fetches the owner's own
+  saves only, with daily caps and random gaps per site (Instagram 40 a day), leaves a refusing
+  site alone for 24 h, uses only local OCR and the local model, only adds to a note, and
+  waits while a game or another job has the graphics card.
+- `link_count.py` (2026-12-27) accounts for every link sent, in `organize-vault`. A link that
+  can't be read gets a placeholder note in `Not Read Yet/`; one that looks private keeps only its
+  site and path. Nothing sent is dropped, and a review never ends as `skip`: it becomes `idea`,
+  with the topic it could help.
 - Monthly audits (2026-11-01), run from `run-review.bat` once 30 days have passed.
   `scripts/recheck_links.py` requests note URLs through the same private-target guard as
   text capture, without cookies. `scripts/vet_repos.py` reads repos through the GitHub API

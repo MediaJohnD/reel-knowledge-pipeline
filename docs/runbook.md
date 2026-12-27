@@ -740,3 +740,29 @@ device/browser, not just iOS.
 - Generated notes: `data/notes/` (or `REEL_VAULT_DIR`).
 - Generated skill artifacts (high-signal content only): `data/generated_skills/`
   (or `REEL_SKILLS_DIR`) - distinct from this repo's own `.claude/skills/`.
+
+## Every link is accounted for
+
+`organize-vault` runs `link_count.py` first. It keeps a lasting list of every link received
+(`data/review/links_received.json`) and writes `Link Count.md` in the reels folder: received,
+filed, covered by another note, not read but noted, still being tried, lost. The weekly email
+carries the week's totals and names what failed.
+
+- A link that can't be read gets a note in `Not Read Yet/`. When the real note arrives, links move
+  to it and the placeholder is removed, unless someone wrote in it.
+- "Lost" means a link was read once and its note is gone. Restore the note from the vault's git
+  history, or send the link again.
+- When another note already covers a failed link, add `"covered_by": "<note file name>"` to its
+  entry in `links_received.json`. It counts as covered while that note exists.
+
+## Rereading older videos for on-screen text
+
+```
+uv run python scripts/reread_visuals.py            # what is left; fetches nothing
+uv run python scripts/reread_visuals.py --apply --limit 5
+```
+
+`run-review.bat` runs it every night until none are left, up to 75 minutes. Progress is in
+`data/review/reread.json`; stopping it anywhere is safe. To reread one video again, remove its
+entry there and the note's `## Visuals` section. A site that refuses is left alone for 24 hours
+(`halted` in the same file).
