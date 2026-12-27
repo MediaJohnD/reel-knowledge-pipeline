@@ -4,6 +4,7 @@ import threading
 import time
 from datetime import UTC, datetime
 
+import pytest
 from fastapi.testclient import TestClient
 
 from reel_pipeline import webhook_server
@@ -444,3 +445,62 @@ def test_webhook_link_sent_in_text_field_is_queued(tmp_path, monkeypatch):
     assert body["accepted"] is True
     record = QueueManager(make_settings(tmp_path)).load_state()[body["content_id"]]
     assert record.url == "https://www.youtube.com/watch?v=abc123"
+
+
+def test_local_model_is_kept_for_the_batch_then_released(tmp_path, monkeypatch):
+    """The Whisper model survives every pass of a drain, then its memory is given back."""
+    from reel_pipeline.transcriber import _MODEL_CACHE
+
+    settings = make_settings(tmp_path)
+    seen = []
+
+    class FakeSummary:
+        processed = done = failed = 0
+
+    class FakeWorker:
+        def run_once(self):
+            seen.append(len(_MODEL_CACHE))
+            _MODEL_CACHE[("small", "cpu", "int8")] = object()
+            if len(seen) == 1:
+                webhook_server._rerun_requested.set()
+            return FakeSummary()
+
+    monkeypatch.setattr(webhook_server, "build_worker", lambda settings: FakeWorker())
+    monkeypatch.setattr(webhook_server, "_run_post_ingest_in_background", lambda settings: None)
+    webhook_server._run_worker_in_background(settings)
+
+    assert seen == [0, 1]  # second pass reused the loaded model
+    assert _MODEL_CACHE == {}
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_link_arriving_during_model_release_still_runs(tmp_path, monkeypatch, fails):
+    """A POST that lands mid-release gets its pass, even when the release itself fails."""
+    settings = make_settings(tmp_path)
+    passes, releases, post = [], [], []
+
+    class FakeSummary:
+        processed = done = failed = 0
+
+    class FakeWorker:
+        def run_once(self):
+            passes.append(1)
+            return FakeSummary()
+
+    def release():
+        releases.append(1)
+        if len(releases) == 1:
+            webhook_server._run_worker_in_background(settings)  # lock held: only sets the flag
+        if fails:
+            raise RuntimeError("boom")
+
+    monkeypatch.setattr(webhook_server, "build_worker", lambda settings: FakeWorker())
+    monkeypatch.setattr(webhook_server, "release_local_models", release)
+    monkeypatch.setattr(
+        webhook_server, "_run_post_ingest_in_background", lambda settings: post.append(1)
+    )
+    webhook_server._run_worker_in_background(settings)
+
+    assert len(passes) == 2
+    assert post == [1]
+    assert not webhook_server._worker_lock.locked()
