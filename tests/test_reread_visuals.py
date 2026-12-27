@@ -229,3 +229,27 @@ def test_two_runs_never_overlap(settings, monkeypatch, capsys):
     with rv.FileLock(path):
         rv.main(["--apply"])
     assert "another reread is running" in capsys.readouterr().out
+
+
+def test_a_run_ends_with_the_day_and_a_killed_fetch_is_counted(settings, monkeypatch):
+    for i in range(3):
+        add(settings, f"a{i}")
+    days = iter([datetime(2026, 12, 27, 23)] * 2 + [datetime(2026, 12, 28)] * 9)
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return next(days) if tz is None else datetime.now(tz)
+
+    def killed(*a):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(rv, "datetime", Clock)
+    monkeypatch.setattr(rv, "reread", lambda *a: ("reread", ""))
+    assert rv.run(settings, None, 10, sleep=lambda _: None)["reread"] == 1
+    days = iter([datetime(2026, 12, 29)] * 9)
+    monkeypatch.setattr(rv, "reread", killed)
+    with pytest.raises(KeyboardInterrupt):
+        rv.run(settings, None, 10, sleep=lambda _: None)
+    book = json.loads(settings.resolve(rv.LEDGER).read_text(encoding="utf-8"))
+    assert book["days"]["2026-12-29"]["instagram"] == 1

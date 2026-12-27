@@ -281,6 +281,9 @@ def run(
         if (now() - started).total_seconds() > RUN_SECONDS:
             print("paused: time is up for this run")
             break
+        if f"{datetime.now():%Y-%m-%d}" != today:  # the daily counts start over in a new run
+            print("paused: the day is over")
+            break
         if why := busy():
             print(f"paused: {why}", flush=True)
             if not wait:
@@ -306,7 +309,8 @@ def run(
         entry = book["items"].setdefault(record.content_id, {"tries": 0})
         entry["asked"] = entry.get("asked", 0) + 1
         streak.setdefault(site, [])
-        used[site] = used.get(site, 0) + 1
+        used[site] = used.get(site, 0) + 1  # saved now, so a killed run counts too
+        atomic_write(path, json.dumps(book, ensure_ascii=False, indent=1))
         try:
             status, detail = reread(settings, downloader, record)
             streak[site], local = [], 0
