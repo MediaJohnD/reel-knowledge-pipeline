@@ -56,7 +56,7 @@ MAX_TRIES = 3
 MAX_LOCAL = 5
 HALT = timedelta(hours=20)  # so the next nightly run may try again
 GONE = "Video no longer available, on-screen text not read."
-UNFETCHED = "The video could not be fetched, on-screen text not read."
+UNFETCHED = "On-screen text could not be read."
 _LIMIT_RE = re.compile(r"\b429\b|rate.?limit|try again later|challenge|checkpoint", re.I)
 _GONE_RE = re.compile(
     r"HTTP Error 4(?:04|10)|video unavailable|private video|has been removed|no longer available"
