@@ -120,7 +120,7 @@ The system supports:
   Owner sign-off given explicitly ("reread them all"), and the one exception to "no scheduled
   scraping": `run-review.bat` runs it nightly until none are left. It fetches the owner's own
   saves only, with daily caps and random gaps per site (Instagram 40 a day), leaves a refusing
-  site alone for 24 h, uses only local OCR and the local model, only adds to a note, and
+  site alone until the next night, uses only local OCR and the local model, only adds to a note, and
   waits while a game or another job has the graphics card.
 - `link_count.py` (2026-12-27) accounts for every link sent, in `organize-vault`. A link that
   can't be read gets a placeholder note in `Not Read Yet/`; one that looks private keeps only its

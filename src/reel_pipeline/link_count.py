@@ -32,6 +32,7 @@ from reel_pipeline.config import Settings
 from reel_pipeline.models import ItemStatus, QueueSource, StateRecord
 from reel_pipeline.obsidian_writer import read_frontmatter, slugify
 from reel_pipeline.queue_manager import QueueManager, _dedup_key
+from reel_pipeline.text_clean import english_clean
 from reel_pipeline.text_fetcher import _looks_private
 from reel_pipeline.validators import sanitize_url
 
@@ -97,7 +98,7 @@ def _safe(url: str) -> str:
     login or a private-looking parameter keeps only its site and path."""
     if url.startswith("share:"):
         return url
-    if not _looks_private(url):
+    if not _looks_private(url) and not re.search(r"[?&]code=", url):
         return sanitize_url(url)
     parts = urlsplit(url)
     return f"{parts.scheme}://{parts.hostname or ''}{parts.path}"
@@ -190,7 +191,7 @@ def _title(link: Link) -> str:
 
 
 def _digest(body: str) -> str:
-    return hashlib.sha256(" ".join(body.split()).encode()).hexdigest()[:16]
+    return hashlib.sha256(" ".join(english_clean(body).split()).encode()).hexdigest()[:16]
 
 
 def _untouched(path: Path) -> bool:

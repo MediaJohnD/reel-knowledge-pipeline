@@ -53,8 +53,15 @@ PACE = {
 OTHER = (20, 15, 40)
 RUN_SECONDS = 75 * 60  # the nightly review job it runs in is stopped after 2 hours
 MAX_TRIES = 3
-HALT = timedelta(hours=24)
+MAX_LOCAL = 5
+HALT = timedelta(hours=20)  # so the next nightly run may try again
 GONE = "Video no longer available, on-screen text not read."
+UNFETCHED = "The video could not be fetched, on-screen text not read."
+_GONE_RE = re.compile(
+    r"HTTP Error 4(?:04|10)|video unavailable|private video|has been removed|no longer available"
+    r"|account .{0,40}terminated",
+    re.I,
+)
 FINISHED = {"reread", "gone", "no video", "failed"}
 # a "/p/" link is a photo post unless its transcript is speech
 _PICTURES = re.compile(
@@ -76,6 +83,14 @@ ON-SCREEN TEXT:
 """
 
 
+class LocalError(RuntimeError):
+    """The video was fetched, and reading it failed on this computer."""
+
+
+def _plain(exc: Exception) -> str:
+    return re.sub(r"https?://\S+", "<link>", f"{type(exc).__name__}: {exc}")[:200]
+
+
 def site_of(url: str) -> str:
     host = re.sub(r"^https?://", "", url).split("/")[0].lower()
     for name, words in (("instagram", "instagram"), ("facebook", "facebook|fb.watch"),
@@ -86,7 +101,7 @@ def site_of(url: str) -> str:
 
 
 def pending(state, done) -> list:
-    """Older video notes with no Visuals section, newest first."""
+    """Older video notes with no Visuals section: the least asked for first, then the newest."""
     out = []
     for r in state.values():
         if r.status != ItemStatus.DONE or r.content_kind != "media" or not r.note_path:
@@ -103,7 +118,8 @@ def pending(state, done) -> list:
         if "/p/" in r.url and _PICTURES.search(said):
             continue  # its pictures were read when it was saved
         out.append(r)
-    return sorted(out, key=lambda r: r.added_at, reverse=True)
+    asked = {cid: entry.get("asked", 0) for cid, entry in done.items()}
+    return sorted(out, key=lambda r: (asked.get(r.content_id, 0), -r.added_at.timestamp()))
 
 
 def add_section(path: Path, section: str) -> None:
@@ -172,36 +188,42 @@ def reread(settings, downloader, record) -> tuple[str, str]:
     ours = not work.exists()
     try:
         video = downloader.download_video(record.url, cid)
-        # The nightly job skips videos over 10 minutes; here every one is read, with more frames.
-        length = probe_duration(video)
-        cfg = settings.visual.model_copy(
-            update={
-                "ocr_max_frames": max(settings.visual.ocr_max_frames, min(360, int(length / 5)))
-            }
-        )
-        note = path.read_text(encoding="utf-8", errors="ignore")
-        said = note.split("## Transcript")[-1]
-        visual = analyze_video(video, work / "visual", cfg, None, known_text=said)
-        if visual.ocr_backend is None:
-            raise RuntimeError("; ".join(visual.notes) or "on-screen text was not read")
-        front = read_frontmatter(path) or {}
-        item = ContentItem(
-            content_id=cid,
-            source_url=record.url,
-            created_at=record.added_at,
-            transcript=TranscriptResult(content_id=cid, text="", backend="reread", visual=visual),
-            enrichment=EnrichmentResult(title=str(front.get("title") or path.stem), summary=""),
-        )
-        only = news(settings, note, visual)
-        lines = render_visuals(visual, _copy_contact_sheet(settings, item))
-        if only:
-            lines += ["### Only on screen", *only, ""]
-        lines.append(f"Read again for its on-screen text on {datetime.now():%Y-%m-%d}.")
-        add_section(path, "\n".join(lines))
-        return "reread", f"{len(visual.on_screen_text)} lines, {len(only)} new"
+        try:
+            return _read(settings, record, path, work, video)
+        except Exception as exc:
+            raise LocalError(_plain(exc)) from exc
     finally:
         if ours:
             shutil.rmtree(work, ignore_errors=True)
+
+
+def _read(settings, record, path: Path, work: Path, video: Path) -> tuple[str, str]:
+    cid = record.content_id
+    # The nightly job skips videos over 10 minutes; here every one is read, with more frames.
+    length = probe_duration(video)
+    cfg = settings.visual.model_copy(
+        update={"ocr_max_frames": max(settings.visual.ocr_max_frames, min(360, int(length / 5)))}
+    )
+    note = path.read_text(encoding="utf-8", errors="ignore")
+    said = note.split("## Transcript")[-1]
+    visual = analyze_video(video, work / "visual", cfg, None, known_text=said)
+    if visual.ocr_backend is None:
+        raise RuntimeError("; ".join(visual.notes) or "on-screen text was not read")
+    front = read_frontmatter(path) or {}
+    item = ContentItem(
+        content_id=cid,
+        source_url=record.url,
+        created_at=record.added_at,
+        transcript=TranscriptResult(content_id=cid, text="", backend="reread", visual=visual),
+        enrichment=EnrichmentResult(title=str(front.get("title") or path.stem), summary=""),
+    )
+    only = news(settings, note, visual)
+    lines = render_visuals(visual, _copy_contact_sheet(settings, item))
+    if only:
+        lines += ["### Only on screen", *only, ""]
+    lines.append(f"Read again for its on-screen text on {datetime.now():%Y-%m-%d}.")
+    add_section(path, "\n".join(lines))
+    return "reread", f"{len(visual.on_screen_text)} lines, {len(only)} new"
 
 
 def busy() -> str:
@@ -222,15 +244,22 @@ def run(settings, downloader, limit, sleep=time.sleep, now=lambda: datetime.now(
         else {"items": {}, "halted": {}, "days": {}}
     )
     path.parent.mkdir(parents=True, exist_ok=True)
-    count, streak, last = Counter(), Counter(), {}
+    count: Counter = Counter()
+    streak: dict[str, list] = {}
+    last: dict[str, float] = {}
+    local = 0  # failures on this computer in a row
+    queue = QueueManager(settings)
     started, today = now(), f"{datetime.now():%Y-%m-%d}"
     used = book["days"].setdefault(today, {})
     todo: dict[str, list] = {}
-    for r in pending(QueueManager(settings).load_state(), book["items"]):
+    for r in pending(queue.load_state(), book["items"]):
         todo.setdefault(site_of(r.url), []).append(r)
     while any(todo.values()) and sum(count.values()) < limit:
         if why := busy():
             print(f"paused: {why}")
+            break
+        if local >= 3:
+            print("stopped: reading keeps failing on this computer")
             break
         if (now() - started).total_seconds() > RUN_SECONDS:
             print("paused: time is up for this run")
@@ -248,29 +277,45 @@ def run(settings, downloader, limit, sleep=time.sleep, now=lambda: datetime.now(
         if site in last:
             sleep(max(0, last[site] + random.uniform(low, high) - time.monotonic()))
         record = todo[site].pop(0)
+        record = queue.load_state().get(record.content_id, record)  # its note may have moved
         entry = book["items"].setdefault(record.content_id, {"tries": 0})
+        entry["asked"] = entry.get("asked", 0) + 1
+        streak.setdefault(site, [])
         used[site] = used.get(site, 0) + 1
         try:
             status, detail = reread(settings, downloader, record)
-            streak[site] = 0
-        except PostUnavailableError:
-            status, detail = "gone", ""
-            add_section(Path(record.note_path), f"## Visuals\n\n{GONE}")
+            streak[site], local = [], 0
+        except LocalError as exc:  # this computer's fault, not the video's
+            entry["local"] = entry.get("local", 0) + 1
+            status, detail = "failed" if entry["local"] >= MAX_LOCAL else "retry", _plain(exc)
+            local += 1
         except NoMediaError:
             status, detail = "no video", "the post has no video"
         except Exception as exc:  # noqa: BLE001 - one video must not stop the rest
-            entry["tries"] += 1
-            detail = (
-                llm_client.describe_exc(exc) if hasattr(llm_client, "describe_exc") else str(exc)
-            )
-            detail = re.sub(r"https?://\S+", "<link>", detail)[:200]
-            status = "failed" if entry["tries"] >= MAX_TRIES else "retry"
-            if is_refusal(exc, record.url):
-                streak[site] += 1
-                # a removed post and a refused account read alike, so two in a row is a refusal
-                if streak[site] >= 2 or re.search(r"429|challenge|checkpoint", str(exc)):
-                    book["halted"][site] = (now() + HALT).isoformat()
-                    print(f"{site} is refusing, left alone for a day")
+            local, detail = 0, _plain(exc)
+            if isinstance(exc, PostUnavailableError) or _GONE_RE.search(detail):
+                status = "gone"
+            else:
+                entry["tries"] += 1
+                status = "failed" if entry["tries"] >= MAX_TRIES else "retry"
+                if is_refusal(exc, record.url):
+                    streak[site].append(entry)
+                    # Instagram words a removed post like a refusal, so it takes two in a row
+                    if len(streak[site]) >= 2 or re.search(r"429|challenge|checkpoint", detail):
+                        for refused in streak[site]:  # the site's no says nothing about the video
+                            refused["tries"] -= 1
+                            refused["status"] = "retry"
+                        status = "retry"
+                        book["halted"][site] = (now() + HALT).isoformat()
+                        print(f"{site} is refusing, left alone until tomorrow")
+            if status in ("gone", "failed"):
+                try:
+                    add_section(
+                        Path(record.note_path),
+                        f"## Visuals\n\n{GONE if status == 'gone' else UNFETCHED}",
+                    )
+                except OSError as gone:  # moved meanwhile: tomorrow's run finds it again
+                    status, detail = "retry", _plain(gone)
         last[site] = time.monotonic()
         entry.update(status=status, detail=detail, at=now().isoformat(), site=site)
         count[status] += 1

@@ -764,5 +764,5 @@ uv run python scripts/reread_visuals.py --apply --limit 5
 
 `run-review.bat` runs it every night until none are left, up to 75 minutes. Progress is in
 `data/review/reread.json`; stopping it anywhere is safe. To reread one video again, remove its
-entry there and the note's `## Visuals` section. A site that refuses is left alone for 24 hours
+entry there and the note's `## Visuals` section. A site that refuses is left alone until the next night
 (`halted` in the same file).

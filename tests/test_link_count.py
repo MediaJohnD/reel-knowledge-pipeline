@@ -208,3 +208,13 @@ def test_link_matched_by_hand_is_covered(settings):
     path.write_text(json.dumps(known), encoding="utf-8")
     account_for_links(settings, NOW)
     assert total(settings)["covered"] == 1 and not stubs(settings)
+
+
+def test_placeholder_with_odd_characters_is_still_replaced(settings):
+    url = "https://a.test/it\u2019s-\u4e2d"
+    add(settings, "a1", url, ItemStatus.FAILED_PERMANENT, error="HTTP 403")
+    account_for_links(settings, NOW)
+    assert len(stubs(settings)) == 1
+    add(settings, "a1", url, ItemStatus.DONE, note="real", note_id="a1")
+    account_for_links(settings, NOW)
+    assert not stubs(settings)

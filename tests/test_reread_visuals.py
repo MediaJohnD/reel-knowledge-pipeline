@@ -131,3 +131,50 @@ def test_photo_posts_are_not_videos(settings):
     add(settings, "p2", "https://www.instagram.com/p/{}/", said="so today I want to talk")
     state = QueueManager(settings).load_state()
     assert [r.content_id for r in rv.pending(state, {})] == ["p2"]
+
+
+def test_a_refusing_site_costs_no_video_its_tries(settings):
+    for i in range(4):
+        add(settings, f"a{i}")
+    asked = []
+    for _ in range(6):
+        fetcher = Fetcher(DownloadError("login required"))
+        go(settings, fetcher)
+        asked.append(set(fetcher.asked))
+        ledger = settings.resolve(rv.LEDGER)
+        book = json.loads(ledger.read_text(encoding="utf-8"))
+        assert all(i["tries"] == 0 and i["status"] == "retry" for i in book["items"].values())
+        book["halted"] = {}
+        ledger.write_text(json.dumps(book), encoding="utf-8")
+    assert not asked[0] & asked[1]  # the others get their turn
+
+
+def test_removed_youtube_video_is_gone(settings):
+    path = add(settings, "y1", "https://www.youtube.com/watch?v={}")
+    assert go(settings, Fetcher(DownloadError("Video unavailable. Removed")))["gone"] == 1
+    assert rv.GONE in path.read_text(encoding="utf-8")
+
+
+def test_local_trouble_stops_the_run(settings, monkeypatch):
+    def broken(*a, **k):
+        raise RuntimeError("model is down")
+
+    monkeypatch.setattr(rv.llm_client, "call_llm", broken)
+    paths = [add(settings, f"a{i}") for i in range(6)]
+    assert go(settings, Fetcher())["retry"] == 3
+    assert not any("## Visuals" in p.read_text(encoding="utf-8") for p in paths)
+
+
+def test_note_that_vanishes_does_not_end_the_run(settings, monkeypatch):
+    add(settings, "a1")
+    add(settings, "a2")
+    real, calls = rv.add_section, []
+
+    def once(path, section):
+        calls.append(path)
+        if len(calls) == 1:
+            raise FileNotFoundError(path)
+        real(path, section)
+
+    monkeypatch.setattr(rv, "add_section", once)
+    assert go(settings, Fetcher(PostUnavailableError("gone"))) == {"retry": 1, "gone": 1}
