@@ -202,3 +202,54 @@ def test_giving_up_is_noted_only_when_the_site_was_not_refusing(settings):
     ledger.write_text(json.dumps(book), encoding="utf-8")
     go(settings, Fetcher(DownloadError("broken stream")))
     assert rv.UNFETCHED in first.read_text(encoding="utf-8")
+
+
+def test_one_run_is_one_round_of_the_day(settings, monkeypatch):
+    monkeypatch.setitem(rv.PACE, "instagram", (5, 0, 0))
+    monkeypatch.setitem(rv.ROUND, "instagram", 2)
+    for i in range(7):
+        add(settings, f"a{i}")
+    assert [go(settings, Fetcher())["reread"] for _ in range(4)] == [2, 2, 1, 0]
+
+
+def test_wait_carries_on_after_the_game(settings, monkeypatch):
+    add(settings, "a1")
+    says = iter(["a game is running", "", ""])
+    monkeypatch.setattr(rv, "busy", lambda: next(says))
+    naps = []
+    got = rv.run(settings, Fetcher(), 10, sleep=naps.append, wait=True)
+    assert got["reread"] == 1 and 300 in naps
+
+
+def test_two_runs_never_overlap(settings, monkeypatch, capsys):
+    monkeypatch.setattr(rv, "load_settings", lambda: settings)
+    monkeypatch.setattr(rv, "run", lambda *a, **k: pytest.fail("started beside another run"))
+    path = settings.resolve(rv.LOCK)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with rv.FileLock(path):
+        rv.main(["--apply"])
+    assert "another reread is running" in capsys.readouterr().out
+
+
+def test_a_run_ends_with_the_day_and_a_killed_fetch_is_counted(settings, monkeypatch):
+    for i in range(3):
+        add(settings, f"a{i}")
+    days = iter([datetime(2026, 12, 27, 23)] * 2 + [datetime(2026, 12, 28)] * 9)
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return next(days) if tz is None else datetime.now(tz)
+
+    def killed(*a):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(rv, "datetime", Clock)
+    monkeypatch.setattr(rv, "reread", lambda *a: ("reread", ""))
+    assert rv.run(settings, None, 10, sleep=lambda _: None)["reread"] == 1
+    days = iter([datetime(2026, 12, 29)] * 9)
+    monkeypatch.setattr(rv, "reread", killed)
+    with pytest.raises(KeyboardInterrupt):
+        rv.run(settings, None, 10, sleep=lambda _: None)
+    book = json.loads(settings.resolve(rv.LEDGER).read_text(encoding="utf-8"))
+    assert book["days"]["2026-12-29"]["instagram"] == 1

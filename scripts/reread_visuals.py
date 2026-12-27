@@ -6,10 +6,11 @@ data/review/reread.json, so a run can stop anywhere and the next one carries on.
 
 It asks Instagram and Facebook with the owner's own sign-in, so it goes slowly: a daily cap and a
 random gap per site, and a site that starts refusing is left alone for a day. It does nothing
-while a game or another job holds the graphics card.
+while a game or another job holds the graphics card. Instagram is 120 a day in three rounds of 40
+(owner, 2026-12-27); run-reread.bat starts the rounds, and a second run never starts beside one.
 
   python scripts/reread_visuals.py                 what is left, nothing fetched
-  python scripts/reread_visuals.py --apply [--limit N]
+  python scripts/reread_visuals.py --apply [--limit N] [--minutes N] [--wait]
 """
 
 from __future__ import annotations
@@ -24,6 +25,8 @@ import time
 from collections import Counter
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+
+from filelock import FileLock, Timeout
 
 from reel_pipeline import llm_client
 from reel_pipeline.comment_gate import atomic_write
@@ -45,13 +48,15 @@ LEDGER = "data/review/reread.json"
 GAME_MARKER = Path.home() / ".claude" / "cache" / "game-mode-active.json"
 # site: (videos a day, shortest and longest gap in seconds)
 PACE = {
-    "instagram": (40, 45, 120),
+    "instagram": (120, 45, 120),
     "facebook": (20, 45, 120),
     "youtube": (40, 15, 40),
     "linkedin": (5, 45, 120),
 }
 OTHER = (20, 15, 40)
-RUN_SECONDS = 75 * 60  # the nightly review job it runs in is stopped after 2 hours
+ROUND = {"instagram": 40}  # the most in one run
+RUN_SECONDS = 75 * 60  # unless --minutes says otherwise
+LOCK = "data/review/reread.lock"
 MAX_TRIES = 3
 MAX_LOCAL = 5
 HALT = timedelta(hours=20)  # so the next nightly run may try again
@@ -248,7 +253,9 @@ def note_failures(state, items) -> None:
                 continue  # moved meanwhile: the next run writes it
 
 
-def run(settings, downloader, limit, sleep=time.sleep, now=lambda: datetime.now(UTC)) -> Counter:
+def run(
+    settings, downloader, limit, sleep=time.sleep, now=lambda: datetime.now(UTC), wait=False
+) -> Counter:
     path = settings.resolve(LEDGER)
     book = (
         json.loads(path.read_text(encoding="utf-8"))
@@ -263,23 +270,32 @@ def run(settings, downloader, limit, sleep=time.sleep, now=lambda: datetime.now(
     queue = QueueManager(settings)
     started, today = now(), f"{datetime.now():%Y-%m-%d}"
     used = book["days"].setdefault(today, {})
+    before = dict(used)
     todo: dict[str, list] = {}
     for r in pending(queue.load_state(), book["items"]):
         todo.setdefault(site_of(r.url), []).append(r)
     while any(todo.values()) and sum(count.values()) < limit:
-        if why := busy():
-            print(f"paused: {why}")
-            break
         if local >= 3:
             print("stopped: reading keeps failing on this computer")
             break
         if (now() - started).total_seconds() > RUN_SECONDS:
             print("paused: time is up for this run")
             break
+        if f"{datetime.now():%Y-%m-%d}" != today:  # the daily counts start over in a new run
+            print("paused: the day is over")
+            break
+        if why := busy():
+            print(f"paused: {why}", flush=True)
+            if not wait:
+                break
+            sleep(300)
+            continue
         for site in list(todo):
             halted = book["halted"].get(site)
             cap = PACE.get(site, OTHER)[0]
-            if used.get(site, 0) >= cap or (halted and now() < datetime.fromisoformat(halted)):
+            done = used.get(site, 0)
+            full = done >= cap or done - before.get(site, 0) >= ROUND.get(site, cap)
+            if full or (halted and now() < datetime.fromisoformat(halted)):
                 del todo[site]
         open_sites = [s for s, rows in todo.items() if rows]
         if not open_sites:
@@ -293,7 +309,8 @@ def run(settings, downloader, limit, sleep=time.sleep, now=lambda: datetime.now(
         entry = book["items"].setdefault(record.content_id, {"tries": 0})
         entry["asked"] = entry.get("asked", 0) + 1
         streak.setdefault(site, [])
-        used[site] = used.get(site, 0) + 1
+        used[site] = used.get(site, 0) + 1  # saved now, so a killed run counts too
+        atomic_write(path, json.dumps(book, ensure_ascii=False, indent=1))
         try:
             status, detail = reread(settings, downloader, record)
             streak[site], local = [], 0
@@ -336,13 +353,24 @@ def run(settings, downloader, limit, sleep=time.sleep, now=lambda: datetime.now(
 
 
 def main(argv: list[str]) -> None:
+    global RUN_SECONDS
     ap = argparse.ArgumentParser()
     ap.add_argument("--apply", action="store_true")
     ap.add_argument("--limit", type=int, default=1000)
+    ap.add_argument("--minutes", type=int, default=RUN_SECONDS // 60)
+    ap.add_argument("--wait", action="store_true", help="wait while a game or another job runs")
     args = ap.parse_args(argv)
     settings = load_settings()
     if args.apply:
-        print("this run:", dict(run(settings, get_downloader(settings), args.limit)))
+        RUN_SECONDS = args.minutes * 60
+        lock = FileLock(settings.resolve(LOCK))
+        try:
+            with lock.acquire(timeout=0):
+                got = run(settings, get_downloader(settings), args.limit, wait=args.wait)
+        except Timeout:
+            print("another reread is running, so this one did not start")
+            return
+        print("this run:", dict(got))
     path = settings.resolve(LEDGER)
     items = json.loads(path.read_text(encoding="utf-8"))["items"] if path.is_file() else {}
     left = pending(QueueManager(settings).load_state(), items)
