@@ -223,6 +223,8 @@ FIELDS = (
     "evidence",
     "tools_used",
     "confidence",
+    "helps_with",
+    "idea",
 )
 
 
@@ -970,6 +972,8 @@ def validate(j, names):
             "first_step must be a concrete action on the tool itself "
             "(not comment/like/follow/watch the reel)"
         )
+    if not all(isinstance(j[k], str) and j[k].strip() for k in ("helps_with", "idea")):
+        return "helps_with and idea must each be a short non-empty string"
     toks = {t for n in names for t in tokens(n.split("/")[-1])}
     if (
         toks
@@ -1227,7 +1231,9 @@ def render(j, ev, used):
         f"- confidence: {s(j.get('confidence'))}\n"
         f"- businesses: {', '.join(j.get('businesses') or []) or 'none'}\n"
         f"- effort: {s(j.get('effort'))}\n- cost: {s(j.get('cost'))}\n- risk: {s(j.get('risk'))}\n"
-        f"- first_step: {s(j.get('first_step'))}\n- reasoning: {s(j.get('reasoning'))}\n"
+        f"- first_step: {s(j.get('first_step'))}\n"
+        f"- helps_with: {s(j.get('helps_with'))}\n- idea: {s(j.get('idea'))}\n"
+        f"- reasoning: {s(j.get('reasoning'))}\n"
         f"- tools used: {', '.join(used) or 'none'}\n\nEvidence:\n"
         + ("\n".join(ev_lines) or "- none found (unchecked)")
         + "\n"
@@ -1377,15 +1383,15 @@ def relabel(j, about, body="", title=None, pats=None):
     defaults to it. -> True if the verdict changed."""
     car, job, met, per = pats or (CAREER_RE, JOB_SEARCH_RE, METHOD_RE, PERSONAL_RE)
     was = j["verdict"]
-    if was not in ("skip", "personal"):
+    if was not in ("skip", "idea", "personal"):
         return False
     k = {"verdict": "skip"}
     hit = (
         career_verdict(k, body or about, car)
         or career_verdict(k, about, job)
         or method_verdict(k, title or about, met)
-        or (was == "skip" and personal_verdict(k, about, per))
-        or (was == "skip" and howto_verdict(k, title or about))
+        or (was != "personal" and personal_verdict(k, about, per))
+        or (was != "personal" and howto_verdict(k, title or about))
     )
     if not hit or k["verdict"] == was:
         return False
@@ -1471,7 +1477,7 @@ def backfill_personal(settings, apply, pats=None):
     def decide(j, fm, _text):
         return relabel(j, personal_text(fm), title=str(fm.get("title") or ""), pats=pats)
 
-    _backfill(settings, apply, ("skip", "personal"), decide)
+    _backfill(settings, apply, ("skip", "idea", "personal"), decide)
 
 
 def review_field(text, key):
@@ -1490,6 +1496,9 @@ def backfill_stack(settings, apply, have=None):
 
     def decide(j, fm, text):
         tools = note_tools(fm.get("tools_mentioned"))
+        idea = j["verdict"] == "idea"
+        if idea:  # the rules below know it by its working name
+            j["verdict"] = "skip"
         if j["verdict"] != "skip" and tools and all(squash(t) in hs for t in tools):
             j["verdict"], j["cap_reason"] = "already-have", "every named tool is already installed"
             return True
@@ -1500,12 +1509,23 @@ def backfill_stack(settings, apply, have=None):
             f"https://github.com/{r}"
             for r in re.findall(r"\]\(https://github\.com/([\w.-]+/[\w.-]+)\)", text)
         ]
-        return stack_rules(j, str(fm.get("title") or ""), tools, have)
+        changed = stack_rules(j, str(fm.get("title") or ""), tools, have)
+        if idea and not changed:
+            j["verdict"] = "idea"
+        return changed
 
-    _backfill(settings, apply, ("skip", "try-now", "later"), decide, show_cap=True)
+    _backfill(settings, apply, ("skip", "idea", "try-now", "later"), decide, show_cap=True)
 
 
 def apply_comment_gate(settings, cid, text, fm, a):
+    """The last label rules. Nothing the owner sent is written off (2026-12-24): what is still
+    `skip` after them is saved as `idea`, with the topic it helps and one way to use it."""
+    _comment_gate(settings, cid, text, fm, a)
+    if a["j"] and a["j"]["verdict"] == "skip":
+        a["j"]["verdict"] = "idea"
+
+
+def _comment_gate(settings, cid, text, fm, a):
     """Override skip for a gated reel and queue it for `cli comment-queue`
     (Instagram only). Research "indep" pages are any site the judge may cite,
     not the gated resource itself, so they never cancel the comment.
@@ -1773,7 +1793,7 @@ def backfill_comment_gates(settings, state, key, apply):
     m, q = load_manifest(), cg.load_queue(cg.queue_path(settings))
     n = 0
     for cid, r in list(m["items"].items()):
-        if r.get("verdict") not in ("skip", "comment-for-link") or cid in q["items"]:
+        if r.get("verdict") not in ("skip", "idea", "comment-for-link") or cid in q["items"]:
             continue
         p = find_note(settings, r.get("note_path") or "")
         if p is None:
@@ -1785,7 +1805,7 @@ def backfill_comment_gates(settings, state, key, apply):
         n += 1
         if not apply:
             print(f"  {cid}: gated ({kw or 'keyword unknown'}), verdict {r['verdict']}: {p.name}")
-        elif r["verdict"] == "skip":
+        elif r["verdict"] in ("skip", "idea"):
             rereview(settings, str(p), state, key)
         else:  # already comment-for-link, only the enqueue was missed
             a = {"j": {"verdict": "comment-for-link"}}
@@ -1861,6 +1881,8 @@ def self_check():
         "evidence": ["https://github.com/a/foo/", "https://evil.example/x"],
         "tools_used": [],
         "confidence": "medium",
+        "helps_with": "AI agents",
+        "idea": "Use foo-cli to draft the weekly report",
     }
     assert validate(dict(good), ["foo-cli"]) is None
     assert (
@@ -1871,6 +1893,7 @@ def self_check():
         dict(good, verdict="skip", first_step="Watch the video again"), ["foo-cli"]
     ) and validate(dict(good, verdict="try-now", first_step="Nothing to do"), ["foo-cli"])
     assert validate(dict(good, first_step="Comment on the Instagram reel"), ["foo-cli"])
+    assert validate(dict(good, idea=" "), ["foo-cli"])
     assert validate(dict(good, first_step="Watch the video again"), []) and validate(
         dict(good, first_step="Install something else"), ["foo-cli"]
     )

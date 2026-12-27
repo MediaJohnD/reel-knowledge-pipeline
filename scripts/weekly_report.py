@@ -444,7 +444,12 @@ def new_repos(rows, scans, now):
     for r in rows:
         mine = r["businesses"].strip("- ")
         tied = mine or r["verdict"] in OWN_AREAS
-        if tied and r["date"] >= week and r["verdict"] != "skip" and not BENCH.search(r["title"]):
+        if (
+            tied
+            and r["date"] >= week
+            and r["verdict"] not in ("skip", "idea")
+            and not BENCH.search(r["title"])
+        ):
             for repo in [x for x in note_info(r["note"])[1] if x not in RULED_OUT_REPOS]:
                 v = grades.get(repo, {})
                 names = projects.setdefault(repo, {})
@@ -513,6 +518,26 @@ def inbox_links(now):
 
 def obsidian(note):
     return f"obsidian://open?vault={quote(VAULT.name)}&file={quote('20-Resources/Reels/' + note)}"
+
+
+def link_line(path, now):
+    """The nightly link count as one line, with the names of this week's failures."""
+    try:
+        c = json.loads(path.read_text(encoding="utf-8"))
+        fresh = now - datetime.fromisoformat(c["counted_at"]) < timedelta(days=2)
+        w, t = c["week"], c["total"]
+    except (OSError, ValueError, KeyError, TypeError):
+        fresh = False
+    if not fresh:
+        return "Links: no count in the last two days, so the nightly job needs a look."
+    since = (now - timedelta(days=7)).isoformat()
+    names = [f"{x['url']} ({x['reason'] or 'waiting'})" for x in c["failing"] if x["sent"] >= since]
+    return (
+        f"Links this week: {w['received']} received, {w['filed']} filed, {w['not_read']} not read "
+        f"but noted, {w['waiting']} still being tried, {w['lost']} lost. All time: {t['received']} "
+        f"received, {t['lost']} lost."
+        + (" Not read: " + "; ".join(names[:10]) + "." if names else "")
+    )
 
 
 def build_spec(
@@ -856,6 +881,7 @@ def main(argv):
         spec["numbers"].insert(0, used_line)
     if topics := topics_line(reels, (now - timedelta(days=7)).date().isoformat()):
         spec["numbers"].append(topics)
+    spec["numbers"].append(link_line(DATA / "review" / "link_count.json", now))
     if queued := queued_this_week(now):
         spec["numbers"].append(f"{queued} pasted links were queued for capture this week.")
     if dry:
