@@ -762,7 +762,8 @@ uv run python scripts/reread_visuals.py            # what is left; fetches nothi
 uv run python scripts/reread_visuals.py --apply --limit 5
 ```
 
-`run-review.bat` runs it every night until none are left, up to 75 minutes. Progress is in
+The `Reel Reread` task starts `run-reread.bat` at 9:30, 14:00 and 18:30 until none are left. One round
+is up to 40 Instagram videos and 200 minutes. Progress is in
 `data/review/reread.json`; stopping it anywhere is safe. To reread one video again, remove its
-entry there and the note's `## Visuals` section. A site that refuses is left alone until the next night
+entry there and the note's `## Visuals` section. A site that refuses is left alone for 20 hours
 (`halted` in the same file).
