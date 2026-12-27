@@ -64,7 +64,8 @@ _PROMPT = """Below are a saved video's note and the text that was on screen in t
 List what the screen shows that the note does not have: names of tools, sites, books, places or
 people, items of a list, steps, prices, dates, commands. Use only the on-screen text and skip a
 garbled line. Write each point as the fact itself ("Taxes and fees are around $70"), never about
-the screen, the text or the note, and never say what is missing. Respond with only JSON: {{"names": ["..."], "points": ["one short sentence", ...]}},
+the screen, the text or the note, and never say what is missing. Respond with only JSON:
+{{"names": ["..."], "points": ["one short sentence", ...]}},
 at most 12 of each, both empty when the note already has everything.
 
 NOTE:
