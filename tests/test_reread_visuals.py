@@ -1,0 +1,124 @@
+from __future__ import annotations
+
+import importlib.util
+import json
+from datetime import UTC, datetime
+from pathlib import Path
+
+import pytest
+
+from reel_pipeline.config import Settings
+from reel_pipeline.downloader import DownloadError, PostUnavailableError
+from reel_pipeline.models import ItemStatus, OnScreenText, QueueSource, StateRecord, VisualAnalysis
+from reel_pipeline.queue_manager import QueueManager
+
+_spec = importlib.util.spec_from_file_location(
+    "reread_visuals", Path(__file__).parents[1] / "scripts" / "reread_visuals.py"
+)
+assert _spec and _spec.loader
+rv = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(rv)
+
+NOTE = "---\r\ntitle: T\r\ncontent_id: {cid}\r\n---\r\n# T\r\n\r\n## Summary\r\nold words\r\n\r\n## Transcript\r\n\r\n{said}\r\n\r\n## Review (auto, 2026-01-01)\r\nkept\r\n"  # noqa: E501
+
+
+class Fetcher:
+    def __init__(self, error=None):
+        self.error, self.asked = error, []
+
+    def download_video(self, url, content_id):
+        self.asked.append(url)
+        if self.error:
+            raise self.error
+        return Path("video.mp4")
+
+
+@pytest.fixture
+def settings(tmp_path, monkeypatch):
+    s = Settings(project_root=tmp_path)
+    s.ensure_directories()
+    monkeypatch.setattr(rv, "busy", lambda: "")
+    monkeypatch.setattr(rv, "probe_duration", lambda _: 30)
+    visual = VisualAnalysis(
+        duration_seconds=30,
+        on_screen_text=[OnScreenText(time_seconds=2, text="Use Foobar.io to plan your week")],
+        ocr_backend="windows",
+    )
+    monkeypatch.setattr(rv, "analyze_video", lambda *a, **k: visual)
+    answer = json.dumps({"names": ["Foobar.io", "MadeUp"], "points": ["Plan the week in Foobar."]})
+    monkeypatch.setattr(rv.llm_client, "call_llm", lambda *a, **k: answer)
+    return s
+
+
+def add(settings, cid, url="https://www.instagram.com/reel/{}/", said="hello there"):
+    path = settings.vault_dir / f"{cid}.md"
+    path.write_bytes(NOTE.format(cid=cid, said=said).encode())
+    when = datetime(2026, 1, 1, tzinfo=UTC)
+    url = url.format(cid)
+    QueueManager(settings).update_record(
+        StateRecord(
+            content_id=cid, url=url, normalized_url=url, source=QueueSource.WEBHOOK,
+            status=ItemStatus.DONE, added_at=when, updated_at=when, note_path=str(path),
+        )
+    )  # fmt: skip
+    return path
+
+
+def go(settings, fetcher, limit=100):
+    return rv.run(settings, fetcher, limit, sleep=lambda _: None)
+
+
+def test_adds_screen_text_and_keeps_the_rest(settings):
+    path = add(settings, "a1")
+    before = path.read_bytes().decode()
+    assert go(settings, Fetcher())["reread"] == 1
+    after = path.read_bytes().decode()
+    start, end = before.split("## Transcript")
+    assert after.startswith(start) and after.endswith("## Transcript" + end)
+    assert "Named on screen: Foobar.io" in after and "MadeUp" not in after
+    assert "\n" not in after.replace("\r\n", "")
+    again = Fetcher()
+    go(settings, again)
+    assert again.asked == []
+
+
+def test_gone_video_is_marked_and_nothing_removed(settings):
+    path = add(settings, "a1")
+    assert go(settings, Fetcher(PostUnavailableError("gone")))["gone"] == 1
+    text = path.read_text(encoding="utf-8")
+    assert rv.GONE in text and "hello there" in text and "old words" in text
+
+
+def test_refusing_site_is_left_alone(settings):
+    for i in range(5):
+        add(settings, f"a{i}")
+    add(settings, "y1", "https://www.youtube.com/watch?v={}")
+    fetcher = Fetcher(DownloadError("login required"))
+    go(settings, fetcher)
+    assert sum("instagram" in u for u in fetcher.asked) == 2
+    again = Fetcher()
+    go(settings, again)
+    assert not any("instagram" in u for u in again.asked)
+
+
+def test_daily_cap(settings, monkeypatch):
+    monkeypatch.setitem(rv.PACE, "instagram", (2, 0, 0))
+    for i in range(4):
+        add(settings, f"a{i}")
+    assert go(settings, Fetcher())["reread"] == 2
+    assert go(settings, Fetcher())["reread"] == 0
+
+
+def test_waits_while_busy(settings, monkeypatch):
+    add(settings, "a1")
+    monkeypatch.setattr(rv, "busy", lambda: "a game is running")
+    fetcher = Fetcher()
+    go(settings, fetcher)
+    assert fetcher.asked == []
+
+
+def test_photo_posts_are_not_videos(settings):
+    add(settings, "p1", "https://www.instagram.com/p/{}/", said="[Images 1-3 of 3] This carousel")
+    add(settings, "p2", "https://www.instagram.com/p/{}/", said="so today I want to talk")
+    state = QueueManager(settings).load_state()
+    assert [r.content_id for r in rv.pending(state, {})] == ["p2"]

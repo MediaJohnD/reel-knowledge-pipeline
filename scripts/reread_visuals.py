@@ -1,0 +1,278 @@
+"""Read the on-screen text of videos saved before that step existed, and add it to their notes.
+
+Owner's request, 2026-12-27: reread every older video. Only adds to a note: its text, filing and
+links stay as they are. A video that is gone gets one line saying so. Progress is in
+data/review/reread.json, so a run can stop anywhere and the next one carries on.
+
+It asks Instagram and Facebook with the owner's own sign-in, so it goes slowly: a daily cap and a
+random gap per site, and a site that starts refusing is left alone for a day. It does nothing
+while a game or another job holds the graphics card.
+
+  python scripts/reread_visuals.py                 what is left, nothing fetched
+  python scripts/reread_visuals.py --apply [--limit N]
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import random
+import re
+import shutil
+import sys
+import time
+from collections import Counter
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+from reel_pipeline import llm_client
+from reel_pipeline.comment_gate import atomic_write
+from reel_pipeline.config import load_settings
+from reel_pipeline.downloader import NoMediaError, PostUnavailableError, get_downloader, is_refusal
+from reel_pipeline.models import (
+    ContentItem,
+    EnrichmentResult,
+    ItemStatus,
+    TranscriptResult,
+    VisualAnalysis,
+)
+from reel_pipeline.obsidian_writer import _copy_contact_sheet, read_frontmatter, render_visuals
+from reel_pipeline.queue_manager import QueueManager
+from reel_pipeline.text_clean import english_clean
+from reel_pipeline.visual_analysis import analyze_video, probe_duration
+
+LEDGER = "data/review/reread.json"
+GAME_MARKER = Path.home() / ".claude" / "cache" / "game-mode-active.json"
+# site: (videos a day, shortest and longest gap in seconds)
+PACE = {
+    "instagram": (40, 45, 120),
+    "facebook": (20, 45, 120),
+    "youtube": (40, 15, 40),
+    "linkedin": (5, 45, 120),
+}
+OTHER = (20, 15, 40)
+RUN_SECONDS = 90 * 60
+MAX_TRIES = 3
+HALT = timedelta(hours=24)
+GONE = "Video no longer available, on-screen text not read."
+FINISHED = {"reread", "gone", "too long", "no video", "failed"}
+# a "/p/" link is a photo post unless its transcript is speech
+_PICTURES = re.compile(
+    r"\b(?:images?|photos?|slides?|carousel|screenshots?|graphic|infographic)\b", re.I
+)
+_PROMPT = """Below are a saved video's note and the text that was on screen in the video.
+List what the screen shows that the note does not have: names of tools, sites, books, places or
+people, items of a list, steps, prices, commands. Use only the on-screen text and never guess at a
+garbled word. Respond with only JSON: {{"names": ["..."], "points": ["one short sentence", ...]}},
+at most 12 of each, both empty when the note already has everything.
+
+NOTE:
+{note}
+
+ON-SCREEN TEXT:
+{screen}
+"""
+
+
+def site_of(url: str) -> str:
+    host = re.sub(r"^https?://", "", url).split("/")[0].lower()
+    for name, words in (("instagram", "instagram"), ("facebook", "facebook|fb.watch"),
+                        ("youtube", "youtu"), ("linkedin", "linkedin")):  # fmt: skip
+        if re.search(words, host):
+            return name
+    return host
+
+
+def pending(state, done) -> list:
+    """Older video notes with no Visuals section, newest first."""
+    out = []
+    for r in state.values():
+        if r.status != ItemStatus.DONE or r.content_kind != "media" or not r.note_path:
+            continue
+        if r.url.startswith("share:") or done.get(r.content_id, {}).get("status") in FINISHED:
+            continue
+        path = Path(r.note_path)
+        if not path.is_file() or (read_frontmatter(path) or {}).get("content_id") != r.content_id:
+            continue
+        text = path.read_text(encoding="utf-8", errors="ignore")
+        if re.search(r"(?m)^## Visuals", text):
+            continue
+        said = text.split("## Transcript")[-1].strip()[:400]
+        if "/p/" in r.url and _PICTURES.search(said):
+            continue  # its pictures were read when it was saved
+        out.append(r)
+    return sorted(out, key=lambda r: r.added_at, reverse=True)
+
+
+def add_section(path: Path, section: str) -> None:
+    """Put the section before the transcript. Everything already in the note stays as it is."""
+    raw = path.read_bytes().decode("utf-8")
+    if re.search(r"(?m)^## Visuals", raw):
+        return
+    eol = "\r\n" if "\r\n" in raw else "\n"
+    section = english_clean(section).strip().replace("\r\n", "\n").replace("\n", eol)
+    spot = re.search(r"(?m)^## Transcript", raw)
+    at = spot.start() if spot else len(raw)
+    fresh = f"{raw[:at]}{'' if spot else eol * 2}{section}{eol * 2}{raw[at:]}"
+    temp = path.with_suffix(".md.tmp")
+    temp.write_bytes(fresh.encode("utf-8"))
+    temp.replace(path)
+
+
+def _squash(text: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "", text.lower())
+
+
+def news(settings, note: str, visual: VisualAnalysis) -> list[str]:
+    """What only the screen showed. Each name must really be in the on-screen text and not in
+    the note, so a model can't add one of its own."""
+    screen = "\n".join(i.text for i in visual.on_screen_text)
+    if len(screen) < 20:
+        return []
+    raw = llm_client.call_llm(
+        settings,
+        _PROMPT.format(note=note[:6000], screen=screen[:5000]),
+        model=settings.enrichment.model,
+        max_tokens=1200,
+        json_mode=True,
+        local_only=True,
+    )
+    found = re.search(r"\{.*\}", raw, re.S)
+    got = json.loads(found[0]) if found else {}
+    shown, known = _squash(screen), _squash(note)
+    names = [
+        n for n in got.get("names") or []
+        if isinstance(n, str) and len(_squash(n)) > 2 and _squash(n) in shown
+        and _squash(n) not in known
+    ]  # fmt: skip
+    points = [" ".join(p.split()) for p in got.get("points") or [] if isinstance(p, str)]
+    lines = [f"- Named on screen: {', '.join(dict.fromkeys(names))}"] if names else []
+    return lines + [f"- {p[:240]}" for p in points[:12] if p]
+
+
+def reread(settings, downloader, record) -> tuple[str, str]:
+    """-> (status, detail). Raises what the download raises."""
+    cid, path = record.content_id, Path(record.note_path)
+    work = settings.tmp_dir / cid
+    ours = not work.exists()
+    try:
+        video = downloader.download_video(record.url, cid)
+        if probe_duration(video) > settings.visual.max_duration_seconds:
+            return "too long", f"over {settings.visual.max_duration_seconds}s"
+        note = path.read_text(encoding="utf-8", errors="ignore")
+        said = note.split("## Transcript")[-1]
+        visual = analyze_video(video, work / "visual", settings.visual, None, known_text=said)
+        if visual.ocr_backend is None:
+            raise RuntimeError("; ".join(visual.notes) or "on-screen text was not read")
+        front = read_frontmatter(path) or {}
+        item = ContentItem(
+            content_id=cid,
+            source_url=record.url,
+            created_at=record.added_at,
+            transcript=TranscriptResult(content_id=cid, text="", backend="reread", visual=visual),
+            enrichment=EnrichmentResult(title=str(front.get("title") or path.stem), summary=""),
+        )
+        only = news(settings, note, visual)
+        lines = render_visuals(visual, _copy_contact_sheet(settings, item))
+        if only:
+            lines += ["### Only on screen", *only, ""]
+        lines.append(f"Read again for its on-screen text on {datetime.now():%Y-%m-%d}.")
+        add_section(path, "\n".join(lines))
+        return "reread", f"{len(visual.on_screen_text)} lines, {len(only)} new"
+    finally:
+        if ours:
+            shutil.rmtree(work, ignore_errors=True)
+
+
+def busy() -> str:
+    if GAME_MARKER.exists():
+        return "a game is running"
+    try:
+        llm_client._require_free_gpu("http://127.0.0.1")
+    except llm_client.GpuLeaseHeldError as exc:
+        return f"the graphics card is held by {exc.holder}"
+    return ""
+
+
+def run(settings, downloader, limit, sleep=time.sleep, now=lambda: datetime.now(UTC)) -> Counter:
+    path = settings.resolve(LEDGER)
+    book = (
+        json.loads(path.read_text(encoding="utf-8"))
+        if path.is_file()
+        else {"items": {}, "halted": {}, "days": {}}
+    )
+    path.parent.mkdir(parents=True, exist_ok=True)
+    count, streak, last = Counter(), Counter(), {}
+    started, today = now(), f"{datetime.now():%Y-%m-%d}"
+    used = book["days"].setdefault(today, {})
+    todo: dict[str, list] = {}
+    for r in pending(QueueManager(settings).load_state(), book["items"]):
+        todo.setdefault(site_of(r.url), []).append(r)
+    while any(todo.values()) and sum(count.values()) < limit:
+        if why := busy():
+            print(f"paused: {why}")
+            break
+        if (now() - started).total_seconds() > RUN_SECONDS:
+            print("paused: time is up for this run")
+            break
+        for site in list(todo):
+            halted = book["halted"].get(site)
+            cap = PACE.get(site, OTHER)[0]
+            if used.get(site, 0) >= cap or (halted and now() < datetime.fromisoformat(halted)):
+                del todo[site]
+        open_sites = [s for s, rows in todo.items() if rows]
+        if not open_sites:
+            break
+        site = min(open_sites, key=lambda s: last.get(s, 0))
+        _, low, high = PACE.get(site, OTHER)
+        if site in last:
+            sleep(max(0, last[site] + random.uniform(low, high) - time.monotonic()))
+        record = todo[site].pop(0)
+        entry = book["items"].setdefault(record.content_id, {"tries": 0})
+        used[site] = used.get(site, 0) + 1
+        try:
+            status, detail = reread(settings, downloader, record)
+            streak[site] = 0
+        except PostUnavailableError:
+            status, detail = "gone", ""
+            add_section(Path(record.note_path), f"## Visuals\n\n{GONE}")
+        except NoMediaError:
+            status, detail = "no video", "the post has no video"
+        except Exception as exc:  # noqa: BLE001 - one video must not stop the rest
+            entry["tries"] += 1
+            detail = (
+                llm_client.describe_exc(exc) if hasattr(llm_client, "describe_exc") else str(exc)
+            )
+            detail = re.sub(r"https?://\S+", "<link>", detail)[:200]
+            status = "failed" if entry["tries"] >= MAX_TRIES else "retry"
+            if is_refusal(exc, record.url):
+                streak[site] += 1
+                # a removed post and a refused account read alike, so two in a row is a refusal
+                if streak[site] >= 2 or re.search(r"429|challenge|checkpoint", str(exc)):
+                    book["halted"][site] = (now() + HALT).isoformat()
+                    print(f"{site} is refusing, left alone for a day")
+        last[site] = time.monotonic()
+        entry.update(status=status, detail=detail, at=now().isoformat(), site=site)
+        count[status] += 1
+        atomic_write(path, json.dumps(book, ensure_ascii=False, indent=1))
+        print(f"{status}: {Path(record.note_path).stem[:70]} ({detail})", flush=True)
+    return count
+
+
+def main(argv: list[str]) -> None:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--apply", action="store_true")
+    ap.add_argument("--limit", type=int, default=1000)
+    args = ap.parse_args(argv)
+    settings = load_settings()
+    if args.apply:
+        print("this run:", dict(run(settings, get_downloader(settings), args.limit)))
+    path = settings.resolve(LEDGER)
+    items = json.loads(path.read_text(encoding="utf-8"))["items"] if path.is_file() else {}
+    left = pending(QueueManager(settings).load_state(), items)
+    print("so far:", dict(Counter(i["status"] for i in items.values() if "status" in i)))
+    print(f"left: {len(left)}", dict(Counter(site_of(r.url) for r in left)))
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

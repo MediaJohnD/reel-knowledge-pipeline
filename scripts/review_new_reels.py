@@ -1496,6 +1496,9 @@ def backfill_stack(settings, apply, have=None):
 
     def decide(j, fm, text):
         tools = note_tools(fm.get("tools_mentioned"))
+        idea = j["verdict"] == "idea"
+        if idea:  # the rules below know it by its working name
+            j["verdict"] = "skip"
         if j["verdict"] != "skip" and tools and all(squash(t) in hs for t in tools):
             j["verdict"], j["cap_reason"] = "already-have", "every named tool is already installed"
             return True
@@ -1506,9 +1509,12 @@ def backfill_stack(settings, apply, have=None):
             f"https://github.com/{r}"
             for r in re.findall(r"\]\(https://github\.com/([\w.-]+/[\w.-]+)\)", text)
         ]
-        return stack_rules(j, str(fm.get("title") or ""), tools, have)
+        changed = stack_rules(j, str(fm.get("title") or ""), tools, have)
+        if idea and not changed:
+            j["verdict"] = "idea"
+        return changed
 
-    _backfill(settings, apply, ("skip", "try-now", "later"), decide, show_cap=True)
+    _backfill(settings, apply, ("skip", "idea", "try-now", "later"), decide, show_cap=True)
 
 
 def apply_comment_gate(settings, cid, text, fm, a):
