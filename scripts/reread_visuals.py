@@ -57,6 +57,7 @@ MAX_LOCAL = 5
 HALT = timedelta(hours=20)  # so the next nightly run may try again
 GONE = "Video no longer available, on-screen text not read."
 UNFETCHED = "The video could not be fetched, on-screen text not read."
+_LIMIT_RE = re.compile(r"\b429\b|rate.?limit|try again later|challenge|checkpoint", re.I)
 _GONE_RE = re.compile(
     r"HTTP Error 4(?:04|10)|video unavailable|private video|has been removed|no longer available"
     r"|account .{0,40}terminated",
@@ -236,6 +237,17 @@ def busy() -> str:
     return ""
 
 
+def note_failures(state, items) -> None:
+    """Say so in the note of a video given up on. At the end of a run, since a site that turns
+    out to be refusing gives its videos their tries back."""
+    for cid, entry in items.items():
+        if entry.get("status") == "failed" and cid in state:
+            try:
+                add_section(Path(state[cid].note_path or "?"), f"## Visuals\n\n{UNFETCHED}")
+            except OSError:
+                continue  # moved meanwhile: the next run writes it
+
+
 def run(settings, downloader, limit, sleep=time.sleep, now=lambda: datetime.now(UTC)) -> Counter:
     path = settings.resolve(LEDGER)
     book = (
@@ -293,27 +305,25 @@ def run(settings, downloader, limit, sleep=time.sleep, now=lambda: datetime.now(
             status, detail = "no video", "the post has no video"
         except Exception as exc:  # noqa: BLE001 - one video must not stop the rest
             local, detail = 0, _plain(exc)
-            if isinstance(exc, PostUnavailableError) or _GONE_RE.search(detail):
+            limited = bool(_LIMIT_RE.search(str(exc).replace(record.url, "")))
+            if isinstance(exc, PostUnavailableError) or (_GONE_RE.search(detail) and not limited):
                 status = "gone"
             else:
                 entry["tries"] += 1
                 status = "failed" if entry["tries"] >= MAX_TRIES else "retry"
-                if is_refusal(exc, record.url):
+                if limited or is_refusal(exc, record.url):
                     streak[site].append(entry)
                     # Instagram words a removed post like a refusal, so it takes two in a row
-                    if len(streak[site]) >= 2 or re.search(r"429|challenge|checkpoint", detail):
+                    if limited or len(streak[site]) >= 2:
                         for refused in streak[site]:  # the site's no says nothing about the video
                             refused["tries"] -= 1
                             refused["status"] = "retry"
                         status = "retry"
                         book["halted"][site] = (now() + HALT).isoformat()
                         print(f"{site} is refusing, left alone until tomorrow")
-            if status in ("gone", "failed"):
+            if status == "gone":
                 try:
-                    add_section(
-                        Path(record.note_path),
-                        f"## Visuals\n\n{GONE if status == 'gone' else UNFETCHED}",
-                    )
+                    add_section(Path(record.note_path), f"## Visuals\n\n{GONE}")
                 except OSError as gone:  # moved meanwhile: tomorrow's run finds it again
                     status, detail = "retry", _plain(gone)
         last[site] = time.monotonic()
@@ -321,6 +331,7 @@ def run(settings, downloader, limit, sleep=time.sleep, now=lambda: datetime.now(
         count[status] += 1
         atomic_write(path, json.dumps(book, ensure_ascii=False, indent=1))
         print(f"{status}: {Path(record.note_path).stem[:70]} ({detail})", flush=True)
+    note_failures(queue.load_state(), book["items"])
     return count
 
 

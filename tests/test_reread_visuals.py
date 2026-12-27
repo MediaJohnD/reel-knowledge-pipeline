@@ -178,3 +178,27 @@ def test_note_that_vanishes_does_not_end_the_run(settings, monkeypatch):
 
     monkeypatch.setattr(rv, "add_section", once)
     assert go(settings, Fetcher(PostUnavailableError("gone"))) == {"retry": 1, "gone": 1}
+
+
+def test_rate_limit_is_not_a_removed_video(settings):
+    paths = [add(settings, f"y{i}", "https://www.youtube.com/watch?v={}") for i in range(4)]
+    words = "Video unavailable. This content isn't available, try again later. rate-limited"
+    fetcher = Fetcher(DownloadError(words))
+    assert go(settings, fetcher) == {"retry": 1}
+    assert len(fetcher.asked) == 1
+    assert not any("## Visuals" in p.read_text(encoding="utf-8") for p in paths)
+
+
+def test_giving_up_is_noted_only_when_the_site_was_not_refusing(settings):
+    first, second = add(settings, "a1"), add(settings, "a2")
+    ledger = settings.resolve(rv.LEDGER)
+    ledger.parent.mkdir(parents=True, exist_ok=True)
+    book = {"items": {"a1": {"tries": 2}, "a2": {"tries": 0}}, "halted": {}, "days": {}}
+    ledger.write_text(json.dumps(book), encoding="utf-8")
+    go(settings, Fetcher(DownloadError("login required")))
+    assert "## Visuals" not in first.read_text(encoding="utf-8")
+    assert "## Visuals" not in second.read_text(encoding="utf-8")
+    book["items"]["a2"]["status"] = "gone"
+    ledger.write_text(json.dumps(book), encoding="utf-8")
+    go(settings, Fetcher(DownloadError("broken stream")))
+    assert rv.UNFETCHED in first.read_text(encoding="utf-8")
