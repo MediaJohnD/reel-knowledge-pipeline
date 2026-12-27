@@ -168,6 +168,7 @@ def organize_vault_cmd() -> None:
     correct notes are skipped.
     """
     from reel_pipeline.agent_lists import write_agent_lists
+    from reel_pipeline.link_count import account_for_links
     from reel_pipeline.vault_organizer import auto_hub, find_duplicate_notes, organize_vault
 
     settings = get_settings()
@@ -181,6 +182,12 @@ def organize_vault_cmd() -> None:
         for change in changes:
             typer.echo(f"  {change}")
         typer.echo(f"{len(changes)} note(s) touched")
+
+    try:  # before the filing, so a link that can't be read gets its topic in the same run
+        for change in account_for_links(settings):
+            typer.echo(f"  {change}")
+    except Exception as exc:  # noqa: BLE001 - the notes still have to be filed
+        typer.echo(f"link count failed: {exc}")
 
     try:  # hubbing is best-effort: a dead LLM waterfall must not fail the nightly run
         for change in auto_hub(settings):

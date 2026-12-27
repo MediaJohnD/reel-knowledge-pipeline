@@ -15,6 +15,8 @@ Respond with **only** one JSON object (no fences) with exactly these keys:
   For install commands (npx/npm/pip/uv tool/cargo) name only packages you saw in EVIDENCE; code rejects packages missing from the registry. Prefer `gh repo clone owner/repo` or the README's own command.
 - `tools_used`: array (code overwrites it with the tools that really ran; give your best list).
 - `confidence`: `high`, `medium` or `low`.
+- `helps_with`: the one topic this reel could help, in 1-5 words, e.g. "AI agents", "LinkedIn growth", "travel points", "home projects", "health habits". Give it for every verdict, `skip` too: the owner saved this reel because it matters to a project, a business, a hobby or everyday life.
+- `idea`: one sentence with one concrete way to use what the reel says, tool or not. Use only what the note says; do not invent facts. Never "None".
 - `reasoning`: 1-2 short sentences (keep the whole JSON under ~1500 characters) tying the verdict to the evidence.
 
 JOBS ALREADY COVERED. Judge by what a tool DOES, not by its name. If the note's tool does
