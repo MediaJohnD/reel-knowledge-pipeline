@@ -798,6 +798,13 @@ def test_gallery_dl_sees_the_wider_file_types(tmp_path, monkeypatch):
         "https://streamable.com/a",
         "https://fast.wistia.com/medias/a",
         "https://fast.wistia.net/embed/iframe/a",
+        "https://www.youtube.com/watch?v=a",
+        "https://youtu.be/a",
+        "https://www.youtube-nocookie.com/embed/a",
+        "https://www.tiktok.com/@a/video/1",
+        "https://x.com/a/status/1",
+        "https://twitter.com/a/status/1",
+        "https://vimeo.com/1",
     ],
 )
 def test_yt_dlp_cookies_never_reach_an_anonymous_host(tmp_path, monkeypatch, url):

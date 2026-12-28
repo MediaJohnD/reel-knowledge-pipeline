@@ -1498,3 +1498,18 @@ def test_archive_refusing_the_lookup_says_so_and_keeps_the_page_status(tmp_path)
 
     assert "404" in str(caught.value)
     assert "archive lookup returned HTTP 429" in str(caught.value)
+
+
+@respx.mock
+def test_an_archived_copy_is_only_asked_for_in_gzip(tmp_path):
+    """The archive reader goes by the bytes and knows gzip alone. httpx offers `br` too once
+    brotli is installed (it comes with yt-dlp[default]), and that body would not be read."""
+    respx.get(url__startswith="https://archive.org/wayback/available").mock(
+        return_value=_wayback_answer()
+    )
+    route = respx.get("https://web.archive.org/web/20240102030405id_/https://example.com/down")
+    route.respond(200, html=_html_page(f"<p>{_LONG_TEXT}</p>"))
+    DispatchingTextFetcher(_settings(tmp_path)).fetch_archived(
+        "https://example.com/down", "cid", "returned HTTP 404"
+    )
+    assert {c.request.headers["accept-encoding"] for c in route.calls} == {"gzip"}
