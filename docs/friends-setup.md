@@ -8,7 +8,8 @@ machine. Nothing you run talks to the owner's machine, vault, or accounts.
 
 Needs Python 3.12+, [uv](https://docs.astral.sh/uv/) and `ffmpeg` (yt-dlp uses it
 to pull audio: `winget install ffmpeg`, `brew install ffmpeg` or
-`apt install ffmpeg`).
+`apt install ffmpeg`). YouTube also needs [deno](https://deno.com) 2.3 or newer on PATH:
+without it, many downloads fail with a 403.
 
 ```bash
 git clone https://github.com/MediaJohnD/reel-knowledge-pipeline.git

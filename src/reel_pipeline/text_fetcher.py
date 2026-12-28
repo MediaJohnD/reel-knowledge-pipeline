@@ -799,15 +799,17 @@ def archive_reason(exc: Exception) -> str:
     return f"returned HTTP {status[1]}" if status else "could not be reached"
 
 
-def _open_stream(client: httpx.Client, url: str) -> httpx.Response:
+def _open_stream(client: httpx.Client, url: str, *, archived: bool = False) -> httpx.Response:
     """GET without reading the body, so size can be checked as it arrives. The caller
     closes it. A 403 gets one retry as the descriptive bot UA, and nothing beyond that.
+    An archived copy is asked for in gzip only, the one encoding _archived_chunks reads.
     """
-    request = client.build_request("GET", url, headers={"User-Agent": _BROWSER_UA})
+    extra = {"Accept-Encoding": "gzip"} if archived else {}
+    request = client.build_request("GET", url, headers={"User-Agent": _BROWSER_UA, **extra})
     response = client.send(request, stream=True)
     if response.status_code == 403:
         response.close()
-        request = client.build_request("GET", url, headers={"User-Agent": _BOT_UA})
+        request = client.build_request("GET", url, headers={"User-Agent": _BOT_UA, **extra})
         response = client.send(request, stream=True)
     return response
 
@@ -1989,7 +1991,7 @@ class GenericHtmlFetcher:
     ) -> TranscriptResult:
         unreachable = TextFetchError if archived else ArchiveEligibleError
         try:
-            response = _open_stream(client, url)
+            response = _open_stream(client, url, archived=archived)
         except httpx.InvalidURL as exc:
             raise TextFetchError(f"failed to fetch page {url!r}: {exc}") from exc
         except httpx.HTTPError as exc:

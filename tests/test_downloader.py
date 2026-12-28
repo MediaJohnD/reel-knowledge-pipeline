@@ -798,6 +798,13 @@ def test_gallery_dl_sees_the_wider_file_types(tmp_path, monkeypatch):
         "https://streamable.com/a",
         "https://fast.wistia.com/medias/a",
         "https://fast.wistia.net/embed/iframe/a",
+        "https://www.youtube.com/watch?v=a",
+        "https://youtu.be/a",
+        "https://www.youtube-nocookie.com/embed/a",
+        "https://www.tiktok.com/@a/video/1",
+        "https://x.com/a/status/1",
+        "https://twitter.com/a/status/1",
+        "https://vimeo.com/1",
     ],
 )
 def test_yt_dlp_cookies_never_reach_an_anonymous_host(tmp_path, monkeypatch, url):
@@ -830,3 +837,11 @@ def test_download_video_keeps_the_sound(tmp_path, monkeypatch):
     assert path == out
     assert captured[0]["format"].startswith("bv*[height<=720]+ba/")
     assert captured[0]["merge_output_format"] == "mp4"
+
+
+def test_the_youtube_challenge_solver_is_installed():
+    """Bare `yt-dlp` leaves out yt-dlp-ejs. YouTube's script challenge then fails with only a
+    hidden warning, and most video downloads end in a 403 (2026-12-28)."""
+    from yt_dlp.dependencies import yt_dlp_ejs
+
+    assert yt_dlp_ejs is not None

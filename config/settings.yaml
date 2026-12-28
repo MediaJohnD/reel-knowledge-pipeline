@@ -269,6 +269,13 @@ download:
   blocked_domains: []
   # REEL_YTDLP_COOKIES_* never go to these, even when set.
   anonymous_domains:
+    - youtube.com
+    - youtu.be
+    - youtube-nocookie.com
+    - tiktok.com
+    - x.com
+    - twitter.com
+    - vimeo.com
     - loom.com
     - reddit.com
     - v.redd.it
