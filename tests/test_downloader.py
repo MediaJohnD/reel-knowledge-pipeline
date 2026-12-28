@@ -830,3 +830,11 @@ def test_download_video_keeps_the_sound(tmp_path, monkeypatch):
     assert path == out
     assert captured[0]["format"].startswith("bv*[height<=720]+ba/")
     assert captured[0]["merge_output_format"] == "mp4"
+
+
+def test_the_youtube_challenge_solver_is_installed():
+    """Bare `yt-dlp` leaves out yt-dlp-ejs. YouTube's script challenge then fails with only a
+    hidden warning, and most video downloads end in a 403 (2026-12-28)."""
+    from yt_dlp.dependencies import yt_dlp_ejs
+
+    assert yt_dlp_ejs is not None

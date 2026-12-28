@@ -767,3 +767,10 @@ is up to 40 Instagram videos and 200 minutes. Progress is in
 `data/review/reread.json`; stopping it anywhere is safe. To reread one video again, remove its
 entry there and the note's `## Visuals` section. A site that refuses is left alone for 20 hours
 (`halted` in the same file).
+
+## YouTube downloads fail with `HTTP Error 403: Forbidden`
+
+Check yt-dlp's script-challenge solver before treating it as a refusal. It needs `yt-dlp-ejs`
+(installed by the `yt-dlp[default]` dependency) and `deno` on PATH. Without either, yt-dlp only
+logs a warning, which this project hides, and falls back to an address that often answers 403.
+To see the warning: `uv run yt-dlp -v --simulate <url>`. No login or cookies are involved.
