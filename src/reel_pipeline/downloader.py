@@ -491,7 +491,8 @@ class GalleryDlDownloader:
         raise DownloadError(f"gallery-dl produced no video or image files for {url!r}")
 
     def post_state(self, url: str) -> str:
-        """One lookup of an Instagram post, "there", "missing" or "unclear". Downloads nothing.
+        """One lookup of an Instagram post, "there", "missing", "refused" or
+        "unclear". Downloads nothing.
 
         A broken query can answer "missing" for every post, so a caller compares with a
         post it knows is up before it believes that word."""
@@ -500,7 +501,8 @@ class GalleryDlDownloader:
         except RuntimeError:
             return "unclear"  # no sign-in to ask with
         cookies = ["--cookies" if kind == "file" else "--cookies-from-browser", value]
-        command = [_gallery_dl_executable(), *cookies, "--simulate", "--write-pages", url]
+        command = [_gallery_dl_executable(), *cookies, "--simulate", "--write-pages"]
+        command += ["-o", "retries=0", url]  # a 429 is not asked again
         with tempfile.TemporaryDirectory() as tmp:
             try:
                 result = subprocess.run(  # noqa: S603 - fixed argv, no shell, url from the queue
@@ -512,7 +514,14 @@ class GalleryDlDownloader:
                 return "there" if result.stdout.strip() else "unclear"
             pages = [p for p in Path(tmp).rglob("*") if p.is_file()]
             texts = (p.read_text(encoding="utf-8", errors="replace") for p in pages)
-            return "missing" if any(_says_no_such_post(t) for t in texts) else "unclear"
+            answers = [t for t in texts if t.lstrip().startswith(("{", "for (;;);"))]
+            said = [line for line in result.stderr.splitlines() if "[error]" in line]
+            said += [m for t in answers for m in _API_MESSAGE.findall(t)]
+            if any(_REFUSAL_RE.search(s.replace(url, "")) for s in said) or any(
+                re.search(r'"requires_reauth"\s*:\s*true', t) for t in answers
+            ):
+                return "refused"
+            return "missing" if any(_says_no_such_post(t) for t in answers) else "unclear"
 
     def _run(self, command: list[str], url: str) -> None:
         try:

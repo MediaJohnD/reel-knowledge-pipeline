@@ -355,13 +355,43 @@ def test_an_empty_answer_nobody_can_explain_is_still_a_refusal(settings):
 
 def test_a_post_that_is_still_up_is_tried_again_without_a_pause(settings):
     seen_before(settings)
-    states = {f"g{i}": "there" for i in range(3)}
+    for cid in ("g1", "g2", "a1"):
+        add(settings, cid)
+    assert go(settings, Instagram({"g1": "there", "g2": "there"})) == {"retry": 2, "reread": 1}
+    book = ledger_of(settings)
+    assert book["halted"] == {}
+    assert book["items"]["g1"]["tries"] == book["items"]["g2"]["tries"] == 1
+
+
+def test_posts_that_are_up_but_never_read_pause_the_site(settings):
+    seen_before(settings)
+    states = {f"g{i}": "there" for i in range(6)}
     for cid in states:
         add(settings, cid)
     assert go(settings, Instagram(states)) == {"retry": 3}
     book = ledger_of(settings)
-    assert book["halted"] == {}
-    assert all(book["items"][cid]["tries"] == 1 for cid in states)
+    assert "instagram" in book["halted"]
+    assert all(i["tries"] == 0 for i in book["items"].values())
+
+
+@pytest.mark.parametrize(("state", "known"), [("refused", "there"), ("missing", "refused")])
+def test_a_refused_lookup_pauses_at_once(settings, state, known):
+    seen_before(settings)
+    states = {f"g{i}": state for i in range(4)}
+    for cid in states:
+        add(settings, cid)
+    assert go(settings, Instagram(states, known)) == {"retry": 1}
+    assert "instagram" in ledger_of(settings)["halted"]
+
+
+def test_answers_between_refusals_do_not_hide_them(settings):
+    seen_before(settings)
+    states = {"g1": "unclear", "g2": "there", "g3": "missing", "g4": "unclear", "g5": "there"}
+    for cid in states:
+        add(settings, cid)
+    fetcher = Instagram(states)
+    go(settings, fetcher)
+    assert len(fetcher.asked) == 4 and "instagram" in ledger_of(settings)["halted"]
 
 
 def test_a_plain_refusal_is_not_looked_up(settings):

@@ -507,11 +507,11 @@ def _lookup(code=1675030, field="shortcode__web_info", **extra):
         ("{}", 0, "", "unclear"),
         (_lookup(), 4, "", "missing"),
         ('{"message":"Media not found or unavailable","status":"fail"}', 1, "", "missing"),
-        (_lookup(requires_reauth=True), 4, "", "unclear"),
+        (_lookup(requires_reauth=True), 4, "", "refused"),
         (_lookup(is_transient=True), 4, "", "unclear"),
         (_lookup(code=1675004), 4, "", "unclear"),
         (_lookup(field="other"), 4, "", "unclear"),
-        ('{"message":"checkpoint_required","status":"fail"}', 1, "", "unclear"),
+        ('{"message":"checkpoint_required","status":"fail"}', 1, "", "refused"),
         ("<html>{ log in }</html>", 1, "", "unclear"),
         ("[1, {", 1, "", "unclear"),
         (None, 1, "", "unclear"),
@@ -530,6 +530,17 @@ def test_post_state_needs_instagrams_own_words(tmp_path, monkeypatch, page, code
     settings = Settings(project_root=tmp_path, instagram_cookies_browser="chrome")
     assert DispatchingDownloader(settings).post_state("https://www.instagram.com/reel/x/") == state
     assert len(calls) == 1 and "--simulate" in calls[0]
+
+
+@pytest.mark.parametrize("words", ["'429 Too Many Requests' for 'x'", "redirect to login page"])
+def test_post_state_reports_a_refusal(tmp_path, monkeypatch, words):
+    def fake_run(command, **kwargs):
+        assert "retries=0" in command
+        return subprocess.CompletedProcess(command, 4, "", f"[instagram][error] HTTP {words}")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    settings = Settings(project_root=tmp_path, instagram_cookies_browser="chrome")
+    assert GalleryDlDownloader(settings).post_state("https://www.instagram.com/p/x/") == "refused"
 
 
 def test_post_state_is_unclear_when_the_lookup_cannot_run(tmp_path, monkeypatch):

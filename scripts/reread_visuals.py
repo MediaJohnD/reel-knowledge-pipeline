@@ -62,6 +62,7 @@ RUN_SECONDS = 75 * 60  # unless --minutes says otherwise
 LOCK = "data/review/reread.lock"
 MAX_TRIES = 3
 MAX_LOCAL = 5
+MAX_UNREAD = 3  # posts that are up but give no video, with none read between them
 HALT = timedelta(hours=20)  # so the next nightly run may try again
 GONE = "Video no longer available, on-screen text not read."
 UNFETCHED = "On-screen text could not be read."
@@ -260,7 +261,8 @@ def looked_up(downloader, url: str, items, state, nap) -> str:
     if not read:
         return "unclear"
     nap()
-    return says if downloader.post_state(max(read)[1]) == "there" else "unclear"
+    known = downloader.post_state(max(read)[1])
+    return {"there": says, "refused": known}.get(known, "unclear")
 
 
 def busy() -> str:
@@ -296,6 +298,7 @@ def run(
     path.parent.mkdir(parents=True, exist_ok=True)
     count: Counter = Counter()
     streak: dict[str, list] = {}
+    unread: dict[str, list] = {}
     last: dict[str, float] = {}
     local = 0  # failures on this computer in a row
     queue = QueueManager(settings)
@@ -342,7 +345,7 @@ def run(
         atomic_write(path, json.dumps(book, ensure_ascii=False, indent=1))
         try:
             status, detail = reread(settings, downloader, record)
-            streak[site], local = [], 0
+            streak[site], unread[site], local = [], [], 0
         except LocalError as exc:  # this computer's fault, not the video's
             entry["local"] = entry.get("local", 0) + 1
             status, detail = "failed" if entry["local"] >= MAX_LOCAL else "retry", _plain(exc)
@@ -358,8 +361,7 @@ def run(
                     downloader, record.url, book["items"], queue.load_state(),
                     lambda: sleep(random.uniform(10, 20)),
                 )  # fmt: skip
-            if post in ("missing", "there"):  # Instagram answered, so it is not refusing
-                streak[site] = []
+            limited = limited or post == "refused"
             if post == "missing":
                 status, detail = "gone", "Instagram has no such post"
             elif isinstance(exc, PostUnavailableError) or (_GONE_RE.search(detail) and not limited):
@@ -369,16 +371,19 @@ def run(
                 status = "failed" if entry["tries"] >= MAX_TRIES else "retry"
                 if post == "there":
                     detail = "the post is up, but yt-dlp got no video from it"
-                elif limited or is_refusal(exc, record.url):
+                    unread.setdefault(site, []).append(entry)
+                    refusing = len(unread[site]) >= MAX_UNREAD
+                elif refusing := limited or is_refusal(exc, record.url):
                     streak[site].append(entry)
-                    # Instagram words a removed post like a refusal, so it takes two in a row
-                    if limited or len(streak[site]) >= 2:
-                        for refused in streak[site]:  # the site's no says nothing about the video
-                            refused["tries"] -= 1
-                            refused["status"] = "retry"
-                        status = "retry"
-                        book["halted"][site] = (now() + HALT).isoformat()
-                        print(f"{site} is refusing, left alone until tomorrow")
+                    refusing = limited or len(streak[site]) >= 2
+                # Instagram words a removed post like a refusal, so it takes two in a row
+                if refusing:
+                    for refused in streak[site] + unread.get(site, []):
+                        refused["tries"] -= 1  # the site's no says nothing about the video
+                        refused["status"] = "retry"
+                    status = "retry"
+                    book["halted"][site] = (now() + HALT).isoformat()
+                    print(f"{site} is refusing, left alone until tomorrow")
             if status == "gone":
                 try:
                     add_section(Path(record.note_path), f"## Visuals\n\n{GONE}")
