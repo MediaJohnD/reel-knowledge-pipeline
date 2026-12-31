@@ -762,11 +762,19 @@ uv run python scripts/reread_visuals.py            # what is left; fetches nothi
 uv run python scripts/reread_visuals.py --apply --limit 5
 ```
 
-The `Reel Reread` task starts `run-reread.bat` at 9:30, 14:00 and 18:30 until none are left. One round
-is up to 40 Instagram videos and 200 minutes. Progress is in
+The `Reel Reread` task starts `run-reread.bat` at 9:30, 14:00 and 18:30 until none are left. Each round
+adds 40 Instagram videos to what the day allows, so a later round makes up what an earlier one missed,
+never past 120 a day. A round is at most 200 minutes. Progress is in
 `data/review/reread.json`; stopping it anywhere is safe. To reread one video again, remove its
 entry there and the note's `## Visuals` section. A site that refuses is left alone for 20 hours
 (`halted` in the same file).
+
+yt-dlp answers "Instagram sent an empty media response" for a removed post, and its advice text reads
+as a refusal. For that answer only, the script looks the post up with the account's sign-in
+(`post_state` in `downloader.py`) and does the same for a post it read before. The first missing and the
+second there means removed: the note says so and the round carries on. A refused lookup starts the
+20-hour pause at once, and so do three posts that are up but give no video with none read in between.
+Anything unclear counts toward the pause, so a login demand, a rate limit or a broken lookup never marks a video as gone.
 
 ## YouTube downloads fail with `HTTP Error 403: Forbidden`
 

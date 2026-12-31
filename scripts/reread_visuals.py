@@ -5,7 +5,8 @@ links stay as they are. A video that is gone gets one line saying so. Progress i
 data/review/reread.json, so a run can stop anywhere and the next one carries on.
 
 It asks Instagram and Facebook with the owner's own sign-in, so it goes slowly: a daily cap and a
-random gap per site, and a site that starts refusing is left alone for a day. It does nothing
+random gap per site, and a site that starts refusing is left alone for a day. A removed Instagram
+post looks like a refusal at first, so it is looked up before the site is blamed. It does nothing
 while a game or another job holds the graphics card. Instagram is 120 a day in three rounds of 40
 (owner, 2026-12-27); run-reread.bat starts the rounds, and a second run never starts beside one.
 
@@ -24,6 +25,7 @@ import sys
 import time
 from collections import Counter
 from datetime import UTC, datetime, timedelta
+from datetime import time as clock
 from pathlib import Path
 
 from filelock import FileLock, Timeout
@@ -54,15 +56,19 @@ PACE = {
     "linkedin": (5, 45, 120),
 }
 OTHER = (20, 15, 40)
-ROUND = {"instagram": 40}  # the most in one run
+ROUND = {"instagram": 40}  # each round's share of the day; a later one makes up what was missed
+ROUND_TIMES = (clock(9, 30), clock(14, 0), clock(18, 30))  # as in the "Reel Reread" task
 RUN_SECONDS = 75 * 60  # unless --minutes says otherwise
 LOCK = "data/review/reread.lock"
 MAX_TRIES = 3
 MAX_LOCAL = 5
+MAX_UNREAD = 3  # posts that are up but give no video, with none read between them
 HALT = timedelta(hours=20)  # so the next nightly run may try again
 GONE = "Video no longer available, on-screen text not read."
 UNFETCHED = "On-screen text could not be read."
 _LIMIT_RE = re.compile(r"\b429\b|rate.?limit|try again later|challenge|checkpoint", re.I)
+# yt-dlp says this for a removed post, and its advice after it ("logged-in") reads as a refusal
+_EMPTY_RE = re.compile(r"sent an empty media response", re.I)
 _GONE_RE = re.compile(
     r"HTTP Error 4(?:04|10)|video unavailable|private video|has been removed|no longer available"
     r"|account .{0,40}terminated",
@@ -232,6 +238,33 @@ def _read(settings, record, path: Path, work: Path, video: Path) -> tuple[str, s
     return "reread", f"{len(visual.on_screen_text)} lines, {len(only)} new"
 
 
+def allowed(site: str, at: clock) -> int:
+    """How many videos of the site may have been asked for by this time of day."""
+    cap = PACE.get(site, OTHER)[0]
+    if site not in ROUND:
+        return cap
+    return min(cap, ROUND[site] * max(1, sum(t <= at for t in ROUND_TIMES)))
+
+
+def looked_up(downloader, url: str, items, state, nap) -> str:
+    """What the account's own lookup says of a post yt-dlp got nothing for. "missing" counts
+    only while a post read before still loads; else Instagram or the lookup is the trouble."""
+    nap()
+    says = downloader.post_state(url)
+    if says != "missing":
+        return says
+    read = [
+        (entry["at"], state[cid].url)
+        for cid, entry in items.items()
+        if entry.get("status") == "reread" and entry.get("site") == "instagram" and cid in state
+    ]
+    if not read:
+        return "unclear"
+    nap()
+    known = downloader.post_state(max(read)[1])
+    return {"there": says, "refused": known}.get(known, "unclear")
+
+
 def busy() -> str:
     if GAME_MARKER.exists():
         return "a game is running"
@@ -265,12 +298,13 @@ def run(
     path.parent.mkdir(parents=True, exist_ok=True)
     count: Counter = Counter()
     streak: dict[str, list] = {}
+    unread: dict[str, list] = {}
     last: dict[str, float] = {}
     local = 0  # failures on this computer in a row
     queue = QueueManager(settings)
-    started, today = now(), f"{datetime.now():%Y-%m-%d}"
+    started, local_start = now(), datetime.now()
+    today = f"{local_start:%Y-%m-%d}"
     used = book["days"].setdefault(today, {})
-    before = dict(used)
     todo: dict[str, list] = {}
     for r in pending(queue.load_state(), book["items"]):
         todo.setdefault(site_of(r.url), []).append(r)
@@ -292,9 +326,7 @@ def run(
             continue
         for site in list(todo):
             halted = book["halted"].get(site)
-            cap = PACE.get(site, OTHER)[0]
-            done = used.get(site, 0)
-            full = done >= cap or done - before.get(site, 0) >= ROUND.get(site, cap)
+            full = used.get(site, 0) >= allowed(site, local_start.time())
             if full or (halted and now() < datetime.fromisoformat(halted)):
                 del todo[site]
         open_sites = [s for s, rows in todo.items() if rows]
@@ -313,7 +345,7 @@ def run(
         atomic_write(path, json.dumps(book, ensure_ascii=False, indent=1))
         try:
             status, detail = reread(settings, downloader, record)
-            streak[site], local = [], 0
+            streak[site], unread[site], local = [], [], 0
         except LocalError as exc:  # this computer's fault, not the video's
             entry["local"] = entry.get("local", 0) + 1
             status, detail = "failed" if entry["local"] >= MAX_LOCAL else "retry", _plain(exc)
@@ -323,21 +355,41 @@ def run(
         except Exception as exc:  # noqa: BLE001 - one video must not stop the rest
             local, detail = 0, _plain(exc)
             limited = bool(_LIMIT_RE.search(str(exc).replace(record.url, "")))
-            if isinstance(exc, PostUnavailableError) or (_GONE_RE.search(detail) and not limited):
+            post = ""
+            if site == "instagram" and not limited and _EMPTY_RE.search(str(exc)):
+                post = looked_up(
+                    downloader, record.url, book["items"], queue.load_state(),
+                    lambda: sleep(random.uniform(10, 20)),
+                )  # fmt: skip
+            limited = limited or post == "refused"
+            if post == "missing":
+                status, detail = "gone", "Instagram has no such post"
+            elif isinstance(exc, PostUnavailableError) or (_GONE_RE.search(detail) and not limited):
                 status = "gone"
             else:
                 entry["tries"] += 1
                 status = "failed" if entry["tries"] >= MAX_TRIES else "retry"
-                if limited or is_refusal(exc, record.url):
+                if post == "there":
+                    detail = "the post is up, but yt-dlp got no video from it"
+                    entry["up"] = entry.get("up", 0) + 1  # kept through a pause, so it ends
+                    unread.setdefault(site, []).append(entry)
+                    refusing = len(unread[site]) >= MAX_UNREAD
+                elif refusing := limited or is_refusal(exc, record.url):
                     streak[site].append(entry)
-                    # Instagram words a removed post like a refusal, so it takes two in a row
-                    if limited or len(streak[site]) >= 2:
-                        for refused in streak[site]:  # the site's no says nothing about the video
-                            refused["tries"] -= 1
-                            refused["status"] = "retry"
-                        status = "retry"
-                        book["halted"][site] = (now() + HALT).isoformat()
-                        print(f"{site} is refusing, left alone until tomorrow")
+                    refusing = limited or len(streak[site]) >= 2
+                # Instagram words a removed post like a refusal, so it takes two in a row
+                if refusing:
+                    for refused in streak[site] + unread.get(site, []):
+                        refused["tries"] -= 1  # the site's no says nothing about the video
+                        refused["status"] = "retry"
+                    status = "retry"
+                    book["halted"][site] = (now() + HALT).isoformat()
+                    print(f"{site} is refusing, left alone until tomorrow")
+                for seen in unread.get(site, []):
+                    if seen.get("up", 0) >= MAX_TRIES:
+                        seen["status"] = "failed"
+                if entry.get("up", 0) >= MAX_TRIES:
+                    status = "failed"
             if status == "gone":
                 try:
                     add_section(Path(record.note_path), f"## Visuals\n\n{GONE}")
