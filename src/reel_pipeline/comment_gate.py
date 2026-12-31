@@ -39,6 +39,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 from reel_pipeline.config import CommentGateConfig, Settings
 from reel_pipeline.logging_setup import get_logger
+from reel_pipeline.queue_manager import split_glued_list
 
 logger = get_logger(__name__)
 
@@ -150,7 +151,7 @@ def unwrap_link(url: str) -> str:
 
 def extract_links(texts: Iterable[str], hrefs: Iterable[str] = ()) -> list[str]:
     """URLs from message text and link buttons, unwrapped, in order, no duplicates."""
-    found = [u.rstrip(".,;:!?") for t in texts for u in _URL.findall(t)]
+    found = [u.rstrip(".,;:!?") for t in texts for u in _URL.findall(split_glued_list(t))]
     found += [h for h in hrefs if h.startswith("http")]
     out: list[str] = []
     for u in (unwrap_link(u) for u in found):

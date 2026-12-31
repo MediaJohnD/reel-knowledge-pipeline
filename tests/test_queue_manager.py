@@ -966,3 +966,54 @@ def test_empty_paste_is_refused_without_a_state_record(tmp_path):
         assert record.status == ItemStatus.BLOCKED
 
     assert qm.load_state() == {}
+
+
+def test_a_pasted_numbered_list_without_line_breaks_keeps_each_link_whole(tmp_path):
+    manager = QueueManager(Settings(project_root=tmp_path))
+
+    manager.add_url(
+        "Apply: 1. https://a.example/jobs/72. https://b.example/call3. c.example/x",
+        QueueSource.WEBHOOK,
+    )
+
+    urls = {r.url for r in manager.load_state().values()}
+    assert urls == {"https://a.example/jobs/7", "https://b.example/call", "https://c.example/x"}
+
+
+def test_a_link_ending_in_the_next_number_and_a_full_stop_stays_whole():
+    from reel_pipeline.queue_manager import split_glued_list
+
+    text = "1. https://a.example/v2. Read the guide.\n2. https://b.example/next"
+    assert "https://a.example/v2." in split_glued_list(text).split()
+
+    text = "1. https://a.example/jobs/72. Current openings 2. https://b.example"
+
+    assert split_glued_list(text).split() == [
+        "https://a.example/jobs/72.",
+        "Current",
+        "openings",
+        "https://b.example",
+    ]
+
+
+def test_a_sentence_with_a_numbered_step_does_not_cut_its_link():
+    from reel_pipeline.queue_manager import split_glued_list
+
+    text = "Step 1. Go to https://a.example/v2. Then sign up."
+    assert split_glued_list(text) == text
+    for whole in (
+        "Old: https://a.example/v1. https://docs.example says:\n1. Back up.\n2. Upgrade.",
+        "Guide: https://a.example/v1. Also:\n1. https://c.example\n2. https://b.example",
+        "See https://a.example/v1. Read the guide.\n2. https://b.example/next",
+        "1. https://a.example/v2. https://docs.example explains it.\n2. https://b.example/next",
+    ):
+        assert "https://a.example/v" not in split_glued_list(whole).split()
+    for intact in (
+        "Step 1. Download https://a.example/v2. Node.js is required.",
+        "Attachments:\n1. budget.xlsx\n2. slides.pptx",
+    ):
+        assert split_glued_list(intact) == intact
+    across = "1. https://a.example/42\n2. https://a.example/123.\n\nhttps://b.example says how."
+    assert "https://a.example/123." in split_glued_list(across).split()
+    assert "https://" not in split_glued_list("Attached: 1. budget.xlsx 2. slides.pptx")
+    assert "https://Node.js" not in split_glued_list("1. Node.js 2. https://b.example/x")
