@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import subprocess
 import sys
 import types
@@ -490,6 +491,56 @@ def _gallery_dl_400(tmp_path, monkeypatch, page_body, stderr=_MEDIA_INFO_400):
 
     monkeypatch.setattr(subprocess, "run", fake_run)
     return GalleryDlDownloader(settings), calls
+
+
+def _lookup(code=1675030, field="shortcode__web_info", **extra):
+    error = {"message": "A server error field_exception occured.", "code": code,
+             "path": [f"xdt_api__v1__media__{field}"], "requires_reauth": False,
+             "is_transient": False, **extra}  # fmt: skip
+    return "for (;;);" + json.dumps({"data": {}, "errors": [error]})
+
+
+@pytest.mark.parametrize(
+    ("page", "code", "printed", "state"),
+    [
+        ("{}", 0, "# video.mp4", "there"),
+        ("{}", 0, "", "unclear"),
+        (_lookup(), 4, "", "missing"),
+        ('{"message":"Media not found or unavailable","status":"fail"}', 1, "", "missing"),
+        (_lookup(requires_reauth=True), 4, "", "unclear"),
+        (_lookup(is_transient=True), 4, "", "unclear"),
+        (_lookup(code=1675004), 4, "", "unclear"),
+        (_lookup(field="other"), 4, "", "unclear"),
+        ('{"message":"checkpoint_required","status":"fail"}', 1, "", "unclear"),
+        ("<html>{ log in }</html>", 1, "", "unclear"),
+        ("[1, {", 1, "", "unclear"),
+        (None, 1, "", "unclear"),
+    ],
+)
+def test_post_state_needs_instagrams_own_words(tmp_path, monkeypatch, page, code, printed, state):
+    calls = []
+
+    def fake_run(command, **kwargs):
+        calls.append(command)
+        if page is not None:
+            Path(kwargs["cwd"], "02_api_graphql.txt").write_text(page, encoding="utf-8")
+        return subprocess.CompletedProcess(command, code, stdout=printed, stderr="")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    settings = Settings(project_root=tmp_path, instagram_cookies_browser="chrome")
+    assert DispatchingDownloader(settings).post_state("https://www.instagram.com/reel/x/") == state
+    assert len(calls) == 1 and "--simulate" in calls[0]
+
+
+def test_post_state_is_unclear_when_the_lookup_cannot_run(tmp_path, monkeypatch):
+    def slow(command, **kwargs):
+        raise subprocess.TimeoutExpired(command, 120)
+
+    monkeypatch.setattr(subprocess, "run", slow)
+    settings = Settings(project_root=tmp_path, instagram_cookies_browser="chrome")
+    assert GalleryDlDownloader(settings).post_state("https://www.instagram.com/p/x/") == "unclear"
+    no_sign_in = GalleryDlDownloader(Settings(project_root=tmp_path))
+    assert no_sign_in.post_state("https://www.instagram.com/p/x/") == "unclear"
 
 
 def test_gallery_dl_raises_post_unavailable_when_instagram_says_the_media_is_gone(

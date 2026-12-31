@@ -72,6 +72,50 @@ def add(settings, cid, url="https://www.instagram.com/reel/{}/", said="hello the
     return path
 
 
+class Instagram(Fetcher):
+    """yt-dlp gets nothing for the posts in `states`; the account's own lookup says why."""
+
+    def __init__(self, states, known="there"):
+        super().__init__()
+        self.states, self.known, self.looked = states, known, []
+
+    def download_video(self, url, content_id):
+        if content_id in self.states:
+            self.asked.append(url)
+            raise DownloadError(f"yt-dlp failed to download video for {url!r}: {EMPTY}")
+        return super().download_video(url, content_id)
+
+    def post_state(self, url):
+        self.looked.append(url)
+        return self.states.get(url.rstrip("/").split("/")[-1], self.known)
+
+
+EMPTY = (
+    "ERROR: [Instagram] x: Instagram sent an empty media response. Check if this post is "
+    "accessible in your browser without being logged-in. If it is not, then use --cookies"
+)
+DAY = [(9, 30), (14, 0), (18, 30)]
+
+
+def clock_at(monkeypatch, hour, minute):
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime.now(tz) if tz else datetime(2026, 12, 31, hour, minute, 1)
+
+    monkeypatch.setattr(rv, "datetime", Clock)
+
+
+def ledger_of(settings):
+    return json.loads(settings.resolve(rv.LEDGER).read_text(encoding="utf-8"))
+
+
+def seen_before(settings, cid="ok"):
+    """A post this script has read, which shows whether lookups work."""
+    add(settings, cid)
+    go(settings, Fetcher())
+
+
 def go(settings, fetcher, limit=100):
     return rv.run(settings, fetcher, limit, sleep=lambda _: None)
 
@@ -209,7 +253,22 @@ def test_one_run_is_one_round_of_the_day(settings, monkeypatch):
     monkeypatch.setitem(rv.ROUND, "instagram", 2)
     for i in range(7):
         add(settings, f"a{i}")
-    assert [go(settings, Fetcher())["reread"] for _ in range(4)] == [2, 2, 1, 0]
+    rounds = [clock_at(monkeypatch, *t) or go(settings, Fetcher())["reread"] for t in DAY]
+    assert rounds == [2, 2, 1]
+    assert go(settings, Fetcher())["reread"] == 0  # and never past the day's limit
+
+
+def test_a_later_round_makes_up_a_missed_one(settings, monkeypatch):
+    monkeypatch.setitem(rv.PACE, "instagram", (6, 0, 0))
+    monkeypatch.setitem(rv.ROUND, "instagram", 2)
+    for i in range(9):
+        add(settings, f"a{i}")
+    clock_at(monkeypatch, 9, 30)
+    assert go(settings, Fetcher())["reread"] == 2
+    assert go(settings, Fetcher())["reread"] == 0  # the morning's share is used
+    clock_at(monkeypatch, 18, 30)  # 14:00 never ran
+    assert go(settings, Fetcher())["reread"] == 4
+    assert go(settings, Fetcher())["reread"] == 0
 
 
 def test_wait_carries_on_after_the_game(settings, monkeypatch):
@@ -253,3 +312,63 @@ def test_a_run_ends_with_the_day_and_a_killed_fetch_is_counted(settings, monkeyp
         rv.run(settings, None, 10, sleep=lambda _: None)
     book = json.loads(settings.resolve(rv.LEDGER).read_text(encoding="utf-8"))
     assert book["days"]["2026-12-29"]["instagram"] == 1
+
+
+def test_removed_posts_in_a_row_are_gone_and_the_round_carries_on(settings):
+    seen_before(settings)
+    gone = {f"g{i}": "missing" for i in range(4)}
+    paths = [add(settings, cid) for cid in gone]
+    add(settings, "a1")
+    fetcher = Instagram(gone)
+    assert go(settings, fetcher) == {"gone": 4, "reread": 1}
+    assert ledger_of(settings)["halted"] == {}
+    assert all(rv.GONE in p.read_text(encoding="utf-8") for p in paths)
+
+
+def test_a_lookup_that_fails_for_every_post_marks_nothing_gone(settings):
+    seen_before(settings)
+    paths = [add(settings, f"g{i}") for i in range(4)]
+    fetcher = Instagram({f"g{i}": "missing" for i in range(4)}, known="missing")
+    assert go(settings, fetcher) == {"retry": 2}
+    assert "instagram" in ledger_of(settings)["halted"]
+    assert not any("## Visuals" in p.read_text(encoding="utf-8") for p in paths)
+
+
+def test_nothing_is_gone_without_a_known_post_to_compare(settings):
+    path = add(settings, "g1")
+    fetcher = Instagram({"g1": "missing"})
+    assert go(settings, fetcher) == {"retry": 1}
+    assert rv.GONE not in path.read_text(encoding="utf-8")
+
+
+def test_an_empty_answer_nobody_can_explain_is_still_a_refusal(settings):
+    seen_before(settings)
+    states = {f"g{i}": "unclear" for i in range(4)}
+    for cid in states:
+        add(settings, cid)
+    fetcher = Instagram(states)
+    assert go(settings, fetcher) == {"retry": 2}
+    book = ledger_of(settings)
+    assert "instagram" in book["halted"]
+    assert all(i["tries"] == 0 for i in book["items"].values())
+
+
+def test_a_post_that_is_still_up_is_tried_again_without_a_pause(settings):
+    seen_before(settings)
+    states = {f"g{i}": "there" for i in range(3)}
+    for cid in states:
+        add(settings, cid)
+    assert go(settings, Instagram(states)) == {"retry": 3}
+    book = ledger_of(settings)
+    assert book["halted"] == {}
+    assert all(book["items"][cid]["tries"] == 1 for cid in states)
+
+
+def test_a_plain_refusal_is_not_looked_up(settings):
+    seen_before(settings)
+    for i in range(3):
+        add(settings, f"a{i}")
+    fetcher = Instagram({})
+    fetcher.error = DownloadError("login required")
+    assert go(settings, fetcher) == {"retry": 2}
+    assert fetcher.looked == [] and "instagram" in ledger_of(settings)["halted"]

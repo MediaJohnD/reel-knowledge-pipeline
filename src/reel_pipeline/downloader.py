@@ -384,6 +384,32 @@ def _instagram_api_message(command: list[str]) -> str | None:
     return None
 
 
+# What the post lookup answers for a post that does not exist (compared on 2026-12-31 with
+# a made-up post and one that is up). The same query failing for another reason has another code.
+_NO_SUCH_POST = 1675030
+_POST_LOOKUP = ["xdt_api__v1__media__shortcode__web_info"]
+
+
+def _says_no_such_post(page: str) -> bool:
+    try:
+        data = json.loads(page[max(page.find("{"), 0) :])
+    except ValueError:
+        return False
+    if not isinstance(data, dict):
+        return False
+    if data.get("message") == _POST_GONE_MESSAGE:
+        return True
+    errors = data.get("errors")
+    return isinstance(errors, list) and any(
+        isinstance(e, dict)
+        and e.get("code") == _NO_SUCH_POST
+        and e.get("path") == _POST_LOOKUP
+        and e.get("requires_reauth") is False
+        and e.get("is_transient") is False
+        for e in errors
+    )
+
+
 class GalleryDlDownloader:
     """Downloads Instagram media via the gallery-dl CLI, using a cookies file or
     browser cookie jar from the account owner's own logged-in session (never a
@@ -464,6 +490,30 @@ class GalleryDlDownloader:
 
         raise DownloadError(f"gallery-dl produced no video or image files for {url!r}")
 
+    def post_state(self, url: str) -> str:
+        """One lookup of an Instagram post, "there", "missing" or "unclear". Downloads nothing.
+
+        A broken query can answer "missing" for every post, so a caller compares with a
+        post it knows is up before it believes that word."""
+        try:
+            kind, value = self.settings.require_instagram_cookies()
+        except RuntimeError:
+            return "unclear"  # no sign-in to ask with
+        cookies = ["--cookies" if kind == "file" else "--cookies-from-browser", value]
+        command = [_gallery_dl_executable(), *cookies, "--simulate", "--write-pages", url]
+        with tempfile.TemporaryDirectory() as tmp:
+            try:
+                result = subprocess.run(  # noqa: S603 - fixed argv, no shell, url from the queue
+                    command, capture_output=True, text=True, timeout=120, cwd=tmp
+                )
+            except (OSError, subprocess.SubprocessError):
+                return "unclear"
+            if result.returncode == 0:
+                return "there" if result.stdout.strip() else "unclear"
+            pages = [p for p in Path(tmp).rglob("*") if p.is_file()]
+            texts = (p.read_text(encoding="utf-8", errors="replace") for p in pages)
+            return "missing" if any(_says_no_such_post(t) for t in texts) else "unclear"
+
     def _run(self, command: list[str], url: str) -> None:
         try:
             result = subprocess.run(  # noqa: S603 - fixed argv, no shell, url already validated upstream
@@ -535,6 +585,9 @@ class DispatchingDownloader:
     def download_video(self, url: str, content_id: str) -> Path:
         # gallery-dl (Instagram) already returns video files; only yt-dlp is audio-only.
         return self._yt_dlp.download_video(url, content_id)
+
+    def post_state(self, url: str) -> str:
+        return self._gallery_dl.post_state(url)
 
 
 def get_downloader(settings: Settings) -> Downloader:
