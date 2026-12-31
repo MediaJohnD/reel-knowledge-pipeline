@@ -374,6 +374,22 @@ def test_posts_that_are_up_but_never_read_pause_the_site(settings):
     assert all(i["tries"] == 0 for i in book["items"].values())
 
 
+def test_posts_that_never_give_a_video_do_not_keep_the_job_open(settings):
+    seen_before(settings)
+    states = {f"g{i}": "there" for i in range(3)}
+    paths = [add(settings, cid) for cid in states]
+    asked = []
+    for _ in range(5):
+        fetcher = Instagram(states)
+        go(settings, fetcher)
+        asked.append(len(fetcher.asked))
+        book = ledger_of(settings)
+        book["halted"] = {}
+        settings.resolve(rv.LEDGER).write_text(json.dumps(book), encoding="utf-8")
+    assert asked == [3, 3, 3, 0, 0]
+    assert all(rv.UNFETCHED in p.read_text(encoding="utf-8") for p in paths)
+
+
 @pytest.mark.parametrize(("state", "known"), [("refused", "there"), ("missing", "refused")])
 def test_a_refused_lookup_pauses_at_once(settings, state, known):
     seen_before(settings)

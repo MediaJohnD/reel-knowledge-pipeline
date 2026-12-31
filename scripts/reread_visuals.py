@@ -371,6 +371,7 @@ def run(
                 status = "failed" if entry["tries"] >= MAX_TRIES else "retry"
                 if post == "there":
                     detail = "the post is up, but yt-dlp got no video from it"
+                    entry["up"] = entry.get("up", 0) + 1  # kept through a pause, so it ends
                     unread.setdefault(site, []).append(entry)
                     refusing = len(unread[site]) >= MAX_UNREAD
                 elif refusing := limited or is_refusal(exc, record.url):
@@ -384,6 +385,11 @@ def run(
                     status = "retry"
                     book["halted"][site] = (now() + HALT).isoformat()
                     print(f"{site} is refusing, left alone until tomorrow")
+                for seen in unread.get(site, []):
+                    if seen.get("up", 0) >= MAX_TRIES:
+                        seen["status"] = "failed"
+                if entry.get("up", 0) >= MAX_TRIES:
+                    status = "failed"
             if status == "gone":
                 try:
                     add_section(Path(record.note_path), f"## Visuals\n\n{GONE}")
